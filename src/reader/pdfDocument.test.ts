@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { openPdfDocument } from './pdf';
+import { openPdfDocument, parsePdf, takePdfSource } from './pdf';
 
 // pdf.js itself needs a newer JavaScript runtime than these tests run on, so a stand-in opens the
 // "file". It has the parts that matter here: pages that load and draw when the test says so.
@@ -145,5 +145,24 @@ describe('openPdfDocument', () => {
     await expect(drawn).resolves.toBe(false);
     await expect(pdf.render(0, emptyCanvas(), 600, 1)).resolves.toBe(false);
     expect(fake.destroyed).toBe(1);
+  });
+});
+
+describe('parsePdf', () => {
+  it('measures text on a page with a user unit in the page’s own units (regression: "morn ing")', async () => {
+    const run = (str: string, x: number, y: number): { str: string; transform: number[]; width: number } => ({
+      str,
+      transform: [10, 0, 0, 10, x, y],
+      width: str.length * 5,
+    });
+    const start = 'The keeper climbed the stairs in the morn';
+    fake.pages = [1, 2].map((userUnit) => ({ userUnit, items: [run(start, 72, 700), run('ing.', 72 + start.length * 5, 700)] }));
+    const book = await parsePdf(new ArrayBuffer(8));
+    expect(book.chapters.map((c) => c.html).join('')).not.toContain('morn ing');
+    const [plain, doubled] = takePdfSource(book.id)!.pages;
+    expect(plain!.lines.map((l) => l.text)).toEqual([`${start}ing.`]);
+    expect(doubled!.lines.map((l) => l.text)).toEqual([`${start}ing.`]);
+    expect(doubled!.width).toBe(2 * plain!.width);
+    expect(doubled!.lines[0]!.x1).toBeCloseTo(2 * plain!.lines[0]!.x1, 6);
   });
 });

@@ -795,7 +795,8 @@ export async function parsePdf(data: ArrayBuffer, opts: ParseOptions = {}): Prom
         const t = pdfjs.Util.transform(viewport.transform, raw.transform).map(Number);
         const size = Math.hypot(t[2], t[3]);
         if (!(size > 0) || Math.abs(t[1]) > size * 0.1 || Math.abs(t[2]) > size * 0.1) continue; // rotated text
-        items.push({ str: raw.str, x: t[4], y: t[5], width: raw.width * viewport.scale, height: size });
+        // The viewport's transform includes the page's user unit (the size of its units); its scale doesn't.
+        items.push({ str: raw.str, x: t[4], y: t[5], width: raw.width * viewport.scale * viewport.userUnit, height: size });
         chars += raw.str.trim().length;
       }
       pages.push({ width: viewport.width, height: viewport.height, items });
