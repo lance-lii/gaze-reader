@@ -236,7 +236,7 @@ export type OcrImage = HTMLCanvasElement;
 export interface OcrEngine {
   readonly workers: number;
   recognize(image: OcrImage): Promise<OcrBlock[]>;
-  /** Stops the workers. Recognitions in flight reject. */
+  /** Stops the workers. Recognitions in flight, or waiting for a worker, reject. */
   destroy(): Promise<void>;
 }
 
@@ -280,6 +280,9 @@ export async function createOcrEngine(workers: number): Promise<OcrEngine> {
   const idle = [...pool];
   const waiting: ((w: import('tesseract.js').Worker) => void)[] = [];
   let destroyed = false;
+  /** Rejects each recognition in flight: the job of a terminated worker never settles by itself. */
+  const inFlight = new Set<(err: Error) => void>();
+  const stopped = (): Error => new Error('The text recognition engine was stopped.');
   const take = (): Promise<import('tesseract.js').Worker> => {
     const w = idle.pop();
     return w ? Promise.resolve(w) : new Promise((resolve) => waiting.push(resolve));
@@ -289,21 +292,30 @@ export async function createOcrEngine(workers: number): Promise<OcrEngine> {
     if (next) next(w);
     else idle.push(w);
   };
+  const read = async (image: OcrImage): Promise<OcrBlock[]> => {
+    const worker = await take();
+    try {
+      const { data } = await worker.recognize(image, {}, { blocks: true, text: false });
+      return (data.blocks ?? []) as OcrBlock[];
+    } finally {
+      give(worker);
+    }
+  };
   return {
     workers: count,
-    async recognize(image) {
-      if (destroyed) throw new Error('The text recognition engine was stopped.');
-      const worker = await take();
-      try {
-        const { data } = await worker.recognize(image, {}, { blocks: true, text: false });
-        return (data.blocks ?? []) as OcrBlock[];
-      } finally {
-        give(worker);
-      }
+    recognize(image) {
+      if (destroyed) return Promise.reject(stopped());
+      return new Promise((resolve, reject) => {
+        inFlight.add(reject);
+        void read(image)
+          .then(resolve, reject)
+          .finally(() => inFlight.delete(reject));
+      });
     },
     async destroy() {
       if (destroyed) return;
       destroyed = true;
+      for (const reject of inFlight) reject(stopped());
       await Promise.allSettled(pool.map((w) => w.terminate()));
     },
   };

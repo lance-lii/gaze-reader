@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
-import { ocrLinesToItems, ocrScale, ocrWorkerCount, type OcrBlock, type OcrLine, type PdfOcrSession } from './ocr';
+import { describe, expect, it, vi } from 'vitest';
+import { createOcrEngine, ocrLinesToItems, ocrScale, ocrWorkerCount, type OcrBlock, type OcrLine, type PdfOcrSession } from './ocr';
 import { pagesToRecognize, recognizePages, reconstructBlocks, layoutPdfPages, type PdfPageText, type PdfTextItem } from './pdf';
+
+// The engine itself isn't under test here. As in tesseract.js, a job whose worker is terminated never settles.
+vi.mock('tesseract.js', () => ({
+  createWorker: () => Promise.resolve({ recognize: () => new Promise(() => undefined), terminate: () => Promise.resolve() }),
+}));
 
 /** A line as Tesseract reports it, in px of a page drawn at `scale`. */
 function ocrLine(text: string, x0: number, baselineY: number, widthPx: number, opts: Partial<OcrLine> & { rowHeight?: number; tilt?: number } = {}): OcrLine {
@@ -170,6 +175,24 @@ describe('ocrScale and ocrWorkerCount', () => {
     expect(ocrWorkerCount(300, Number.NaN)).toBe(1); // the browser doesn't say
     expect(ocrWorkerCount(2, 8)).toBe(2);
     expect(ocrWorkerCount(0, 8)).toBe(1);
+  });
+});
+
+describe('createOcrEngine', () => {
+  it('rejects the recognitions in flight, and the ones waiting for a worker, when it is stopped', async () => {
+    const engine = await createOcrEngine(1);
+    const outcomes = [1, 2].map(() =>
+      engine.recognize(document.createElement('canvas')).then(
+        () => 'read',
+        (err: unknown) => (err as Error).message,
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    await engine.destroy();
+    const late = new Promise((r) => setTimeout(r, 200, ['still waiting']));
+    const stopped = 'The text recognition engine was stopped.';
+    await expect(Promise.race([Promise.all(outcomes), late])).resolves.toEqual([stopped, stopped]);
+    await expect(engine.recognize(document.createElement('canvas'))).rejects.toThrow(stopped);
   });
 });
 

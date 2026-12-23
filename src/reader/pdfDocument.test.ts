@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { openOcrSession } from './ocr';
 import { openPdfDocument, parsePdf, takePdfSource } from './pdf';
 
 // pdf.js itself needs a newer JavaScript runtime than these tests run on, so a stand-in opens the
@@ -72,6 +73,19 @@ vi.mock('pdfjs-dist', () => {
   };
 });
 
+/** As in tesseract.js: a job whose worker is terminated never settles. */
+const recognizing = vi.hoisted(() => ({ jobs: 0 }));
+vi.mock('tesseract.js', () => ({
+  createWorker: () =>
+    Promise.resolve({
+      recognize: () => {
+        recognizing.jobs++;
+        return new Promise(() => undefined);
+      },
+      terminate: () => Promise.resolve(),
+    }),
+}));
+
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
@@ -80,6 +94,7 @@ beforeEach(() => {
   fake.gate = null;
   fake.autoFinish = false;
   fake.destroyed = 0;
+  recognizing.jobs = 0;
 });
 
 describe('openPdfDocument', () => {
@@ -164,5 +179,18 @@ describe('parsePdf', () => {
     expect(doubled!.lines.map((l) => l.text)).toEqual([`${start}ing.`]);
     expect(doubled!.width).toBe(2 * plain!.width);
     expect(doubled!.lines[0]!.x1).toBeCloseTo(2 * plain!.lines[0]!.x1, 6);
+  });
+
+  it('lets go of the file when reading a scan is cancelled (regression: the load never settled)', async () => {
+    fake.autoFinish = true;
+    const abort = new AbortController();
+    const outcome = parsePdf(new ArrayBuffer(8), { ocr: openOcrSession, signal: abort.signal }).then(
+      () => 'loaded',
+      (err: unknown) => (err as Error).name,
+    );
+    await vi.waitFor(() => expect(recognizing.jobs).toBeGreaterThan(0));
+    abort.abort();
+    await expect(Promise.race([outcome, new Promise((resolve) => setTimeout(resolve, 500, 'still waiting'))])).resolves.toBe('AbortError');
+    expect(fake.destroyed).toBe(1);
   });
 });
