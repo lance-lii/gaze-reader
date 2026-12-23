@@ -1100,6 +1100,14 @@ describe('long runs of spaces (regression: quadratic regexes froze the tab)', ()
     fast(() => loadBookFromText(`<html><body><p>Some text with <a href="a${spaces}b">a link</a> in it.</p></body></html>`, { format: 'html' }));
   });
 
+  it('tells the format of text that starts with a long run of comments quickly', () => {
+    // Each comment doubled the time: 28 took seconds, 40 would hang the test run rather than fail it.
+    const comments = '<!-- a note -->\n'.repeat(28);
+    fast(() => expect(detectTextFormat(`${comments}Hello world, this is the book.`)).toBe('txt'));
+    expect(detectTextFormat(`${comments}<!doctype html><p>x</p>`)).toBe('html');
+    expect(detectTextFormat(`<?xml version="1.0"?>\n<!-- two -- dashes\n-->${comments}<html lang="en"><p>x</p>`)).toBe('html');
+  });
+
   it('keeps the ATX heading and hard-break rules unchanged', () => {
     expect(markdownToHtml('# foo ##')).toContain('<h1>foo</h1>');
     expect(markdownToHtml('## foo ## ')).toContain('<h2>foo</h2>');

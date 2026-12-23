@@ -1605,7 +1605,8 @@ function sniffKind(bytes: Uint8Array, name: string, mime: string): SourceKind {
 /** Best guess at what a blob of text is. */
 export function detectTextFormat(text: string): 'txt' | 'md' | 'html' {
   const head = text.slice(0, 4000).replace(/^\ufeff/, '').trimStart();
-  if (/^(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<(?:!doctype\s+html|html[\s>])/i.test(head)) return 'html';
+  // A comment ends at its first "-->": letting it run on to a later one took twice as long per comment.
+  if (/^(?:<\?xml[^>]*>\s*)?(?:<!--(?:(?!-->)[\s\S])*-->\s*)*<(?:!doctype\s+html|html[\s>])/i.test(head)) return 'html';
   if (/^<(?:p|div|article|section|main|body|h[1-6])[\s>]/i.test(head) && /<\/(?:p|div|h[1-6]|article|section)>/i.test(head)) {
     return 'html';
   }
