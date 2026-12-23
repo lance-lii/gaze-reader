@@ -21,7 +21,8 @@ import { FEATURE_NAMES } from '../gaze/features';
 import { MouseGazeSource } from '../gaze/mouseGazeSource';
 import { loadBookFromText } from '../reader/bookLoader';
 import { getBook, listBooks, saveBook, saveProgress } from '../reader/library';
-import { savePdfSource } from '../reader/pdfStore';
+import type { PdfSource } from '../reader/pdf';
+import { deletePdfSource, savePdfSource } from '../reader/pdfStore';
 import { ReaderView } from '../reader/readerView';
 import { ScrollController } from '../reader/scrollController';
 import { Toaster } from '../ui/toast';
@@ -77,21 +78,52 @@ vi.mock('../ui/calibrationOverlay', async (importOriginal) => {
 });
 
 // The pages view draws a PDF with pdf.js; a test only needs to see that the file was opened and closed.
-const pdfDocs = vi.hoisted(() => ({ opened: 0, destroyed: 0 }));
+const pdfDocs = vi.hoisted(() => ({
+  opened: 0,
+  destroyed: 0,
+  /** Opening a document waits for this, when a test wants it slow. */
+  ready: null as Promise<void> | null,
+  /** What a picked PDF file parses to; its original is taken once, as from the real parser. */
+  parsed: null as { book: Book; source: PdfSource } | null,
+  taken: true,
+}));
 vi.mock('../reader/pdf', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../reader/pdf')>()),
-  openPdfDocument: () => {
+  parsePdf: () => {
+    pdfDocs.taken = false;
+    return Promise.resolve(pdfDocs.parsed!.book);
+  },
+  takePdfSource: () => {
+    const source = pdfDocs.taken ? null : pdfDocs.parsed!.source;
+    pdfDocs.taken = true;
+    return source;
+  },
+  openPdfDocument: async () => {
     pdfDocs.opened++;
-    return Promise.resolve({
+    await pdfDocs.ready;
+    return {
       pageCount: 2,
       render: () => Promise.resolve(true),
       cancel: () => undefined,
       destroy: () => {
         pdfDocs.destroyed++;
       },
-    });
+    };
   },
 }));
+// jsdom has no IndexedDB, so an original is kept for the session only (as when the browser's storage
+// is full), unless a test says it was stored on the device.
+const pdfStorage = vi.hoisted(() => ({ onDevice: false, ready: null as Promise<void> | null }));
+vi.mock('../reader/pdfStore', async (importOriginal) => {
+  const m = await importOriginal<typeof import('../reader/pdfStore')>();
+  return {
+    ...m,
+    savePdfSource: async (id: string, source: PdfSource): Promise<boolean> => {
+      await pdfStorage.ready;
+      return (await m.savePdfSource(id, source)) || pdfStorage.onDevice;
+    },
+  };
+});
 
 const PITCH = 40;
 
@@ -149,6 +181,22 @@ async function openPastedText(text = 'The eyes jump along the line. '.repeat(120
   form.querySelector('textarea')!.value = text;
   form.requestSubmit();
   await until(() => document.documentElement.dataset.screen === 'reader', 'the reader to open');
+}
+
+/** Drops a file on the window, as the reader does over an open book. */
+function dropFile(file: File): void {
+  const drop = new Event('drop', { bubbles: true, cancelable: true });
+  Object.defineProperty(drop, 'dataTransfer', { value: { types: ['Files'], files: [file] } });
+  window.dispatchEvent(drop);
+}
+
+/** A promise a test resolves when it wants the waiting to end. */
+function gate(): { wait: Promise<void>; open: () => void } {
+  let open = (): void => undefined;
+  const wait = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { wait, open };
 }
 
 /**
@@ -244,6 +292,11 @@ describe('AppController', () => {
     overlays.run = null;
     overlays.check = null;
     overlays.frames = null;
+    pdfDocs.ready = null;
+    pdfDocs.parsed = null;
+    pdfDocs.taken = true;
+    pdfStorage.onDevice = false;
+    pdfStorage.ready = null;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -357,6 +410,157 @@ describe('AppController', () => {
     document.querySelector<HTMLElement>('.gr-reader')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', bubbles: true, cancelable: true }));
     await until(() => toastText().includes('aren’t kept on this device'), 'the explanation');
     expect(document.querySelector<HTMLElement>('.gr-reader')!.dataset.view).toBeUndefined();
+  });
+
+  describe('a PDF is open and another file is opened', () => {
+    const PDF_ID = 'paper-open';
+    const source = (): PdfSource => ({
+      bytes: new Uint8Array([37, 80, 68, 70]).buffer,
+      pages: [{ width: 600, height: 800, columns: false, lines: [{ x0: 72, x1: 500, y: 100, size: 10, text: 'The first line of the paper' }] }],
+    });
+    const paper = (): Book => ({ ...loadBookFromText('A paper about lamps and reading glasses. '.repeat(150), { source: 'paste' }), id: PDF_ID, title: 'A Paper', format: 'pdf', source: 'file' });
+    const view = (): string | undefined => document.querySelector<HTMLElement>('.gr-reader')!.dataset.view;
+    const pdfButton = (): HTMLButtonElement => document.querySelector<HTMLButtonElement>('.gr-topbar__pdf')!;
+    const libraryBusy = (): boolean => !document.querySelector<HTMLElement>('.gr-drop__busy')!.hidden;
+    const pressV = (): void => {
+      document.querySelector<HTMLElement>('.gr-reader')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', bubbles: true, cancelable: true }));
+    };
+
+    async function readPaper(opts: { keepOriginal: boolean }): Promise<AppEvents['book-opened'][]> {
+      await saveBook(paper());
+      if (opts.keepOriginal) await savePdfSource(PDF_ID, source());
+      const opened = record(app, 'book-opened');
+      await (app as unknown as { openSaved(id: string): Promise<boolean> }).openSaved(PDF_ID);
+      expect(opened.map((o) => o.title)).toEqual(['A Paper']);
+      pdfDocs.opened = 0;
+      pdfDocs.destroyed = 0;
+      return opened;
+    }
+
+    /** A text file whose bytes arrive when `ready` resolves. */
+    function slowFile(ready: Promise<void>, text = 'Another book. '.repeat(200)): File {
+      const file = new File([text], 'other.txt', { type: 'text/plain' });
+      const bytes = new TextEncoder().encode(text).buffer;
+      Object.defineProperty(file, 'arrayBuffer', { value: () => ready.then(() => bytes) });
+      return file;
+    }
+
+    /** The PDF that is open, picked again as a file. */
+    function dropPaperAgain(): void {
+      pdfDocs.parsed = { book: paper(), source: source() };
+      dropFile(new File(['%PDF-1.7'], 'paper.pdf', { type: 'application/pdf' }));
+    }
+
+    afterEach(() => deletePdfSource(PDF_ID));
+
+    it('V while the other file loads: both happen (regression: the file was dropped and the library stayed on "Opening…")', async () => {
+      const opened = await readPaper({ keepOriginal: true });
+      const file = gate();
+      dropFile(slowFile(file.wait));
+      expect(libraryBusy()).toBe(true);
+      pressV();
+      await until(() => view() === 'pages', 'the pages view');
+      expect(libraryBusy()).toBe(true); // still loading
+      file.open();
+      await until(() => opened.at(-1)?.title === 'Other', 'the other book');
+      await until(() => !libraryBusy(), 'the library to be free again');
+      expect(view()).toBeUndefined();
+      expect(pdfDocs.destroyed).toBe(1);
+      expect(toastText()).not.toContain('Opening “');
+    });
+
+    it.each([
+      ['pressed before the file was dropped', true],
+      ['pressed while the file loads', false],
+    ])('V %s, and slower than it: the book that opened stays', async (_when, vFirst) => {
+      const opened = await readPaper({ keepOriginal: true });
+      const file = gate();
+      const pages = gate();
+      pdfDocs.ready = pages.wait;
+      if (vFirst) pressV();
+      dropFile(slowFile(file.wait));
+      if (!vFirst) pressV();
+      await until(() => pdfDocs.opened === 1, 'the PDF to be opening');
+      file.open();
+      await until(() => opened.at(-1)?.title === 'Other', 'the other book');
+      pages.open();
+      await until(() => pdfDocs.destroyed === 1, 'the PDF to be closed again');
+      expect(view()).toBeUndefined();
+      expect(pdfButton().hidden).toBe(true);
+      expect(opened.map((o) => o.title)).toEqual(['A Paper', 'Other']);
+      expect(libraryBusy()).toBe(false);
+    });
+
+    it('V still shows the pages when the file dropped after it can’t be opened', async () => {
+      await readPaper({ keepOriginal: true });
+      const pages = gate();
+      pdfDocs.ready = pages.wait;
+      pressV();
+      dropFile(slowFile(Promise.resolve(), ' '));
+      await until(() => toastText().includes('Couldn’t open that book'), 'the failure');
+      pages.open();
+      await until(() => view() === 'pages', 'the pages view');
+    });
+
+    it.each([
+      ['stored on the device', true],
+      ['kept for this session only (the browser’s storage is full)', false],
+    ])('opening the same PDF again brings its pages back, %s (regression: advised, and did nothing)', async (_how, onDevice) => {
+      const opened = await readPaper({ keepOriginal: false });
+      pressV();
+      await until(() => toastText().includes('Open the file again'), 'the advice');
+      expect(pdfButton().hidden).toBe(true);
+      pdfStorage.onDevice = onDevice;
+      dropPaperAgain();
+      await until(() => toastText().includes('already open'), 'the message');
+      expect(toastText()).toContain('V now shows its original pages');
+      expect(toastText().includes('until you close Gaze Reader')).toBe(!onDevice);
+      expect(toastText()).not.toContain('Open the file again');
+      expect(pdfButton().hidden).toBe(false);
+      expect(opened).toHaveLength(1); // the reader keeps their place
+      pressV();
+      await until(() => view() === 'pages', 'the pages view');
+    });
+
+    it('opening the same PDF again promises nothing when its original can’t be kept at all', async () => {
+      await readPaper({ keepOriginal: false });
+      dropPaperAgain();
+      pdfDocs.parsed!.source.pages = []; // not something the store accepts
+      await until(() => toastText().includes('already open'), 'the message');
+      expect(toastText()).not.toContain('original pages');
+      expect(pdfButton().hidden).toBe(true);
+    });
+
+    it('a book closed or replaced while the PDF’s original is being stored is left alone', async () => {
+      const opened = await readPaper({ keepOriginal: false });
+      const stored = gate();
+      pdfStorage.ready = stored.wait;
+      dropPaperAgain();
+      await until(() => pdfDocs.parsed !== null && pdfDocs.taken, 'the original to be taken');
+      await sleep(20);
+      dropFile(slowFile(Promise.resolve()));
+      await until(() => opened.at(-1)?.title === 'Other', 'the other book');
+      stored.open();
+      await sleep(30);
+      expect(pdfButton().hidden).toBe(true);
+      expect(toastText()).not.toContain('already open');
+
+      // Closed to the library instead: the file that was picked opens like any other.
+      await (app as unknown as { openSaved(id: string): Promise<boolean> }).openSaved(PDF_ID);
+      await deletePdfSource(PDF_ID);
+      const storedLater = gate();
+      pdfStorage.ready = storedLater.wait;
+      dropPaperAgain();
+      await until(() => pdfDocs.taken, 'the original to be taken');
+      await sleep(20);
+      app.bus.emit('command', { name: 'open-library' });
+      const before = opened.length;
+      storedLater.open();
+      await until(() => opened.length > before, 'the PDF to open');
+      expect(opened.at(-1)?.title).toBe('A Paper');
+      expect(document.documentElement.dataset.screen).toBe('reader');
+      expect(pdfButton().hidden).toBe(false);
+    });
   });
 
   it('keeps books saved before they had a source key, and adds the key when one is opened again', async () => {

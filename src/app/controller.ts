@@ -319,6 +319,8 @@ export class AppController {
   /** The pinch-zoom notice has been shown for the pinch in progress. */
   private pinchExplained = false;
   private openSeq = 0;
+  /** Switches of a PDF's view, counted apart from openSeq: V must not call off a book that is loading. */
+  private viewSeq = 0;
   private samples: readonly SampleBookInfo[] | null = null;
   private hasRecent = false;
   private turning = false;
@@ -845,8 +847,13 @@ export class AppController {
       /* the library is a convenience: open the book anyway */
     }
     if (this.session?.book.id === book.id) {
-      this.toasts.show({ id: 'already-open', message: `“${book.title}” is already open.` });
-      return;
+      const pagesNote = freshPdf ? await this.keepPdfOfOpenBook(book.id, freshPdf, seq) : '';
+      if (seq !== this.openSeq || this.destroyed) return;
+      // Closed to the library while its original was being stored: open it like any other file.
+      if (this.session?.book.id === book.id) {
+        this.toasts.show({ id: 'already-open', message: `“${book.title}” is already open.${pagesNote}` });
+        return;
+      }
     }
     // Saving and restoring progress are conveniences: failures must not block reading.
     try {
@@ -906,6 +913,20 @@ export class AppController {
     this.startSession(book, position);
     if (freshPdf?.recognized && !pages) this.explainRecognizedPdf(freshPdf.recognized, pdfAvailable);
     else if (pdfAvailable && !pages) this.offerPdfPages(book);
+  }
+
+  /**
+   * The open PDF was picked again: keep its original, which may be missing (V asks for the file then),
+   * without losing the reader's place. Returns what to add to the "already open" message.
+   */
+  private async keepPdfOfOpenBook(bookId: string, fresh: PdfSource, seq: number): Promise<string> {
+    const stored = await savePdfSource(bookId, fresh).catch(() => false);
+    const available = stored || (await hasPdfSource(bookId).catch(() => false));
+    if (!available || this.pdfAvailable || seq !== this.openSeq || this.destroyed || this.session?.book.id !== bookId) return '';
+    this.pdfAvailable = true;
+    this.topbar.setPdfView(this.reader.view);
+    this.toasts.dismiss('pdf-pages'); // it may still say to open the file again
+    return stored ? ' V now shows its original pages.' : ' V now shows its original pages, until you close Gaze Reader: this browser couldn’t store the file.';
   }
 
   /** Puts the book on screen: a PDF's own pages when they were asked for and could be opened, its text otherwise. */
@@ -992,9 +1013,10 @@ export class AppController {
       return;
     }
     const next = this.reader.view === 'pages' ? 'text' : 'pages';
-    const seq = ++this.openSeq;
+    const seq = ++this.viewSeq;
     const pages = next === 'pages' ? await this.loadPdfPages(book.id) : null;
-    if (seq !== this.openSeq || this.destroyed || this.session !== session) {
+    // A book that finished opening meanwhile has a session of its own, and stays.
+    if (seq !== this.viewSeq || this.destroyed || this.session !== session) {
       pages?.handle.destroy();
       return;
     }
