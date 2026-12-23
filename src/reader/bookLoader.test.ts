@@ -561,6 +561,23 @@ describe('decodeText', () => {
     const latin = Uint8Array.from('Caf\u00e9 d\u00e9j\u00e0 vu, fa\u00e7ade. '.repeat(20), (c) => c.charCodeAt(0));
     expect(decodeText(latin)).toContain('Café déjà vu, façade.');
   });
+
+  it('reads declared ISO-2022-JP, whose bytes are all valid UTF-8 (regression: raw escape codes)', async () => {
+    // 日本語, between the escape sequences that switch to JIS X 0208 and back to ASCII.
+    const japanese = '\x1b$BF|K\\8l\x1b(B';
+    const bytes = new TextEncoder().encode(`Title: ${japanese}.`);
+    expect(decodeText(bytes, 'iso-2022-jp')).toBe('Title: 日本語.');
+    expect(decodeText(bytes, ' ISO-2022-JP ')).toBe('Title: 日本語.');
+    expect(decodeText(bytes, 'csISO2022JP')).toBe('Title: 日本語.');
+    // Only when it is declared and switches character sets: a wrong label never hides UTF-8 text.
+    expect(decodeText(bytes)).toContain('\x1b$B');
+    expect(decodeText(new TextEncoder().encode('日本語'), 'iso-2022-jp')).toBe('日本語');
+
+    const page = `<html><head><meta http-equiv="Content-Type" content="text/html; charset=ISO-2022-JP"><title>${japanese}</title></head><body><p>${japanese}</p></body></html>`;
+    const book = await loadBookFromFile(new File([page], 'old.html', { type: 'text/html' }));
+    expect(book.title).toBe('日本語');
+    expect(chapterText(book, 0)).toContain('日本語');
+  });
 });
 
 // ────────────────────────────────── HTML ──────────────────────────────────
