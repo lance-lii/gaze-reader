@@ -253,10 +253,6 @@ export class HelpDialog implements Mountable {
         </ul>
       </section>
       <section class="gr-help__section">
-        <h3 class="gr-help__heading">${icon('glasses')} Head gestures</h3>
-        <ul class="gr-help__tips">${GESTURES.map((t) => `<li>${t}</li>`).join('')}</ul>
-      </section>
-      <section class="gr-help__section">
         <h3 class="gr-help__heading">${icon('eye')} Tips for good tracking</h3>
         <ul class="gr-help__tips">${TIPS.map((t) => `<li>${t}</li>`).join('')}</ul>
       </section>
