@@ -1610,12 +1610,13 @@ export class CalibrationOverlay implements Mountable {
    * The tab was hidden in the middle of the dots: pause, and let the reader continue when they are
    * back. A hidden tab still gets a camera frame a second, enough to keep the "face lost" pause
    * away and far too few for a dot, so each dot used up its attempts and was skipped: a calibration
-   * trained on nine dots of thirteen, without a word.
+   * trained on nine dots of thirteen, without a word. A "face lost" pause becomes the reader's own
+   * too, or it would end by itself in the hidden tab.
    */
   private readonly handleVisibility = (): void => {
     const doc = this.root?.ownerDocument;
     if (!doc || doc.visibilityState !== 'hidden') return;
-    if ((this.phase === 'targets' || this.phase === 'validating') && !this.paused) this.pause('user');
+    this.pause('user');
   };
 
   /** Without a keyboard (tablets) a tap is the only way to reach Pause/Cancel mid-run. */

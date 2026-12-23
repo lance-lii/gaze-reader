@@ -629,6 +629,30 @@ describe('CalibrationOverlay — standard flow', () => {
     ctx.sim.stop();
   });
 
+  it('stays paused when the tab is hidden while it looks for your eyes (regression: it resumed in the hidden tab and used up its attempts)', async () => {
+    const ctx = setup();
+    const done = ctx.overlay.run();
+    await startCalibration(ctx);
+    await vi.advanceTimersByTimeAsync(3000);
+    ctx.sim.reader.faceFound = false;
+    await vi.advanceTimersByTimeAsync(2600);
+    expect(ctx.root.dataset.paused).toBe('face');
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(ctx.root.dataset.paused).toBe('user');
+    const seen = ctx.events.length;
+    ctx.sim.reader.faceFound = true; // the camera sees the reader again, behind another tab
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(ctx.root.dataset.paused).toBe('user');
+    expect(ctx.events).toHaveLength(seen);
+    Reflect.deleteProperty(document, 'visibilityState');
+    ctx.q<HTMLButtonElement>('.gr-cal-pause [data-action="continue"]').click();
+    await advanceUntil(() => ctx.root.dataset.phase === 'results', 120_000, 250);
+    ctx.q<HTMLButtonElement>('[data-action="use"]').click();
+    expect((await done)?.report.quality).toBe('excellent');
+    ctx.sim.stop();
+  });
+
   it('can be told which key presses are real (the extension: a page must not cancel a calibration with a fake Escape)', async () => {
     const ctx = setup({ isTrustedKey: (e) => (e as KeyboardEvent & { real?: boolean }).real === true });
     const done = ctx.overlay.run();
