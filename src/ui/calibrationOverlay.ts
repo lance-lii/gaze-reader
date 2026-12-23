@@ -62,11 +62,13 @@ import {
   fitPoseCompensation,
   qualityFromError,
   refineGazeModel,
+  rescaledForZoom,
   trainGazeModel,
   type TrainOptions,
   type OffsetMeasurement,
   type PoseFit,
   type PoseFitFailure,
+  type RefineOptions,
 } from '../gaze/calibrationModel';
 import {
   LIGHTING_STAT_KEYS,
@@ -932,7 +934,7 @@ export class CalibrationOverlay implements Mountable {
       try {
         trained =
           mode === 'quick' && base
-            ? refineGazeModel(alignCore(current, base, collected.samples), collected.samples, { viewport, maxBlink, environment })
+            ? refineCurrent(current, base, collected.samples, { viewport, maxBlink, environment })
             : this.trainFull(collected.samples, { viewport, maxBlink, featureNames: this.opts.featureNames, environment });
       } catch (err) {
         if (mode === 'quick') {
@@ -1043,7 +1045,7 @@ export class CalibrationOverlay implements Mountable {
     let corrected: { model: RidgeGazeModel; report: CalibrationReport } | null = null;
     if (base) {
       try {
-        const r = refineGazeModel(alignCore(current, base, samples), samples, { viewport, maxBlink, environment: { lighting } });
+        const r = refineCurrent(current, base, samples, { viewport, maxBlink, environment: { lighting } });
         const vh = modelHeight(r.model) || viewport.height;
         corrected = { model: r.model, report: { ...r.report, quality: qualityFromError(r.report.meanErrorPx, vh, pitch) } };
       } catch {
@@ -2696,6 +2698,27 @@ function alignCore(current: GazeModel | null, base: RidgeGazeModel, samples: rea
     },
     { viewport: base.viewport, trainedAt: base.trainedAt },
   );
+}
+
+/**
+ * The quick refresh of `current`. When the device pixel ratio has changed since the calibration,
+ * that is usually a page zoom, which scales every prediction by a known factor: too much for the
+ * refresh's shrunk, clamped scale fit (at 1.25× zoom the synthetic eye was left 43 px off). It can
+ * also be a monitor of another pixel density, where that factor would be wrong. So both are
+ * fitted, and the zoom is taken only when it predicts the left-out dots better. A wrapper has its
+ * own zoom handling, which alignCore has folded in already.
+ */
+function refineCurrent(
+  current: GazeModel | null,
+  base: RidgeGazeModel,
+  samples: CalibrationSample[],
+  opts: RefineOptions,
+): { model: RidgeGazeModel; report: CalibrationReport } {
+  const plain = refineGazeModel(alignCore(current, base, samples), samples, opts);
+  const rescaled = current instanceof RidgeGazeModel ? rescaledForZoom(current) : null;
+  if (!rescaled) return plain;
+  const zoomed = refineGazeModel(rescaled, samples, opts);
+  return zoomed.report.meanErrorPx < plain.report.meanErrorPx ? zoomed : plain;
 }
 
 /** Least-squares y = a·x + c over pairs, with the residual RMS; null without spread in x. */
