@@ -1921,6 +1921,20 @@ describe('AppController', () => {
     expect(turn).toHaveBeenCalledTimes(1);
   });
 
+  it('webcam: raised eyebrows while turning is held after a camera switch bring the choice back, and don’t say "resumed" (regression)', async () => {
+    const { camera } = await readWithWebcam(calibratedModel(), { deviceId: 'external-usb', settings: { headGestures: true } });
+    unplug(camera, 'built-in');
+    await until(() => /A different camera/.test(toastText()), 'the choice');
+    document.querySelectorAll('.gr-toast').forEach((el) => el.remove());
+    const t = performance.now();
+    for (let at = 0; at < 1500; at += 33) {
+      const f = webcamFrame();
+      camera.emit({ ...f, t: t + at, features: { ...f.features!, browRaise: at > 300 && at < 1200 ? 0.6 : 0.08 } });
+    }
+    expect(toastText()).toContain('A different camera');
+    expect(toastText()).not.toContain('Eyebrows');
+  });
+
   it('webcam: head gestures are off unless the reader switches them on', async () => {
     const turn = vi.spyOn(ScrollController.prototype, 'turnPage').mockResolvedValue(undefined);
     vi.spyOn(ScrollController.prototype, 'atEnd').mockReturnValue(false);

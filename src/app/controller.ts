@@ -2657,6 +2657,8 @@ export class AppController {
         break;
       case 'brows-up': {
         this.runCommand('toggle-autoscroll');
+        // Held after a camera switch: that brought the choice back, and nothing paused or resumed.
+        if (this.cameraHeld()) return;
         message = this.store.get().autoScroll ? 'Eyebrows: page turning resumed' : 'Eyebrows: page turning paused';
         break;
       }
