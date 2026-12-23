@@ -861,7 +861,7 @@ export interface PdfDocumentHandle {
    * the drawing was cancelled (by `cancel`, a newer render into the same canvas, or `destroy`).
    */
   render(index: number, canvas: HTMLCanvasElement, cssWidth: number, pixelRatio: number): Promise<boolean>;
-  /** Stops the drawing into `canvas`, if one is running. */
+  /** Stops the drawing into `canvas`, if one is running or its page is still loading. */
   cancel(canvas: HTMLCanvasElement): void;
   destroy(): void;
 }
@@ -882,35 +882,46 @@ export async function openPdfDocument(bytes: ArrayBuffer): Promise<PdfDocumentHa
     throw pdfError(err);
   }
   let destroyed = false;
-  const running = new Map<HTMLCanvasElement, { cancel(): void }>();
+  // From the moment a drawing is asked for: loading its page takes a while too.
+  const running = new Map<HTMLCanvasElement, { cancelled: boolean; cancel(): void }>();
   return {
     pageCount: doc.numPages,
     async render(index, canvas, cssWidth, pixelRatio) {
       if (destroyed || !(cssWidth > 0) || index < 0 || index >= doc.numPages) return false;
       running.get(canvas)?.cancel();
-      const page = await doc.getPage(index + 1);
-      if (destroyed) return false;
-      const base = page.getViewport({ scale: 1 });
-      let scale = (cssWidth / base.width) * (pixelRatio > 0 ? pixelRatio : 1);
-      const pixels = base.width * base.height * scale * scale;
-      if (pixels > MAX_PAGE_PIXELS) scale *= Math.sqrt(MAX_PAGE_PIXELS / pixels);
-      const viewport = page.getViewport({ scale });
-      canvas.width = Math.max(1, Math.floor(viewport.width));
-      canvas.height = Math.max(1, Math.floor(viewport.height));
-      // Pictures only: no link or form annotations are drawn, and nothing in the file is run.
-      const task = page.render({ canvas, viewport, annotationMode: pdfjs.AnnotationMode.DISABLE });
-      const entry = { cancel: () => task.cancel() };
+      let task: { cancel(): void } | null = null;
+      const entry = {
+        cancelled: false,
+        cancel() {
+          this.cancelled = true;
+          task?.cancel();
+        },
+      };
       running.set(canvas, entry);
       try {
-        await task.promise;
-        return !destroyed;
+        const page = await doc.getPage(index + 1);
+        if (entry.cancelled) return false; // the canvas may be another drawing's by now: leave it alone
+        const base = page.getViewport({ scale: 1 });
+        let scale = (cssWidth / base.width) * (pixelRatio > 0 ? pixelRatio : 1);
+        const pixels = base.width * base.height * scale * scale;
+        if (pixels > MAX_PAGE_PIXELS) scale *= Math.sqrt(MAX_PAGE_PIXELS / pixels);
+        const viewport = page.getViewport({ scale });
+        canvas.width = Math.max(1, Math.floor(viewport.width));
+        canvas.height = Math.max(1, Math.floor(viewport.height));
+        // Pictures only: no link or form annotations are drawn, and nothing in the file is run.
+        const drawing = page.render({ canvas, viewport, annotationMode: pdfjs.AnnotationMode.DISABLE });
+        task = drawing;
+        try {
+          await drawing.promise;
+        } finally {
+          page.cleanup();
+        }
+        return !entry.cancelled;
       } catch (err) {
-        const name = err && typeof err === 'object' && 'name' in err ? String((err as { name: unknown }).name) : '';
-        if (name === 'RenderingCancelledException') return false;
+        if (entry.cancelled) return false;
         throw err;
       } finally {
         if (running.get(canvas) === entry) running.delete(canvas);
-        page.cleanup();
       }
     },
     cancel(canvas) {
