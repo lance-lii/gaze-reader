@@ -11,6 +11,12 @@ import type { EyeNetShape } from './eyeNetRunner';
 export const EYE_NET_KEY = 'eyeNet';
 /** A network file larger than this is not read: the one this project trains is half a megabyte. */
 export const EYE_NET_MAX_BYTES = 4 * 1024 * 1024;
+/**
+ * How many numbers besides the pictures a network may take: none (--inputs eyes), or the five the
+ * app can give it (--inputs eyes+head, see eyeNetExtras). The trainer can also add the tracker's
+ * own answer, which the app does not pass on: such a network would never answer.
+ */
+const EXTRAS_GIVEN: readonly number[] = [0, 5];
 
 export interface StoredEyeNet {
   /** The file's contents, as the worker is given them. */
@@ -21,7 +27,7 @@ export interface StoredEyeNet {
 /** What the file describes, or null when it is not a network this version can run. */
 export function checkEyeNet(weights: unknown): StoredEyeNet | null {
   const net = resolveEyeNet(weights);
-  return net ? { weights, shape: { id: net.id, width: net.width, height: net.height, span: net.span, extras: net.extras } } : null;
+  return net && EXTRAS_GIVEN.includes(net.extras) ? { weights, shape: { id: net.id, width: net.width, height: net.height, span: net.span, extras: net.extras } } : null;
 }
 
 /** The network kept in this browser, or null. One that no longer reads (another version wrote it) counts as none. */
@@ -42,7 +48,13 @@ export function storeEyeNet(text: string): StoreEyeNetResult {
     return { ok: false, problem: 'That file is not an eye-picture network (it is not JSON).' };
   }
   const net = checkEyeNet(weights);
-  if (!net) return { ok: false, problem: 'That file is not an eye-picture network this version can read.' };
+  if (!net) {
+    // It reads as a network, so it is the inputs.
+    if (resolveEyeNet(weights)) {
+      return { ok: false, problem: 'That network was trained on inputs the app cannot give it. Train it with --inputs eyes+head or --inputs eyes, not eyes+head+tracker.' };
+    }
+    return { ok: false, problem: 'That file is not an eye-picture network this version can read.' };
+  }
   if (!writeJSON(EYE_NET_KEY, weights)) return { ok: false, problem: 'This browser has no room to keep the network (its storage is full or blocked).' };
   return { ok: true, net };
 }
