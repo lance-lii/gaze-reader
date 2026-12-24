@@ -183,6 +183,8 @@ more time.
 - "Another app is using the camera": close Teams, Zoom or any other app that has the camera open,
   then click **Try again** on the page.
 - If you revoke the permission while reading, Gaze Reader stops and offers the setup page again.
+- To read without the camera, pick **Follow my: Mouse** in the popup, in any tab. Your page follows
+  the mouse as soon as you are back on it.
 
 ### Nothing happens on a page
 
