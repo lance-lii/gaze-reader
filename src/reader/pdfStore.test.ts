@@ -37,7 +37,7 @@ describe('pdfStore without IndexedDB (kept for the session)', () => {
     const got = await getPdfSource('book-1');
     expect(got!.pages).toHaveLength(2);
     expect(new Uint8Array(got!.bytes)[5]).toBe(5);
-    await deletePdfSource('book-1');
+    expect(await deletePdfSource('book-1')).toBe(true); // nothing was ever on the device
     expect(await hasPdfSource('book-1')).toBe(false);
     expect(await getPdfSource('book-1')).toBeNull();
   });
@@ -54,13 +54,13 @@ describe('pdfStore without IndexedDB (kept for the session)', () => {
     expect(await hasPdfSource('')).toBe(false);
     expect(await savePdfSource('book-1', { bytes: new ArrayBuffer(0), pages: source().pages })).toBe(false);
     expect(await hasPdfSource('book-1')).toBe(false);
-    await expect(deletePdfSource('')).resolves.toBeUndefined();
+    await expect(deletePdfSource('')).resolves.toBe(true);
   });
 });
 
 describe('pdfStore with IndexedDB', () => {
   /** A one-store IndexedDB that settles requests in microtasks and commits transactions after them. */
-  function fakeIndexedDB(opts: { failPut?: boolean } = {}) {
+  function fakeIndexedDB(opts: { failPut?: boolean; failDelete?: boolean; failOpen?: boolean } = {}) {
     const records = new Map<string, unknown>();
     const stores = new Set<string>();
     const request = <T>(result: T) => ({ result });
@@ -85,6 +85,11 @@ describe('pdfStore with IndexedDB', () => {
             get: (id: string) => request(records.get(id)),
             count: (id: string) => request(records.has(id) ? 1 : 0),
             delete: (id: string) => {
+              if (opts.failDelete) {
+                tx.error = Object.assign(new Error('disk trouble'), { name: 'UnknownError' });
+                queueMicrotask(() => tx.onabort?.());
+                return request(undefined);
+              }
               records.delete(id);
               return request(undefined);
             },
@@ -96,8 +101,12 @@ describe('pdfStore with IndexedDB', () => {
     };
     const factory = {
       open: () => {
-        const req: { result: typeof db; onupgradeneeded?: () => void; onsuccess?: () => void } = { result: db };
+        const req: { result: typeof db; onupgradeneeded?: () => void; onsuccess?: () => void; onerror?: () => void } = { result: db };
         queueMicrotask(() => {
+          if (opts.failOpen) {
+            req.onerror?.();
+            return;
+          }
           req.onupgradeneeded?.();
           req.onsuccess?.();
         });
@@ -117,9 +126,33 @@ describe('pdfStore with IndexedDB', () => {
     expect(got!.bytes.byteLength).toBe(128);
     expect(got!.pages[0]!.lines[0]!.text).toBe('A line of the page');
     expect(got!.pages[1]!.columns).toBe(true);
-    await deletePdfSource('book-1');
+    expect(await deletePdfSource('book-1')).toBe(true);
     expect(fake.records.has('book-1')).toBe(false);
     expect(await getPdfSource('book-1')).toBeNull();
+  });
+
+  it('says when the stored original could not be deleted (regression: reported as removed)', async () => {
+    const opts = { failDelete: true };
+    const fake = fakeIndexedDB(opts);
+    vi.stubGlobal('indexedDB', fake.factory);
+    await savePdfSource('book-1', source());
+    expect(await deletePdfSource('book-1')).toBe(false);
+    expect(fake.records.has('book-1')).toBe(true);
+    opts.failDelete = false;
+    expect(await deletePdfSource('book-1')).toBe(true);
+    expect(fake.records.has('book-1')).toBe(false);
+  });
+
+  it('a database that can’t be opened may still hold the original: not deleted, and a later try opens it again', async () => {
+    const opts = { failOpen: true };
+    const fake = fakeIndexedDB(opts);
+    vi.stubGlobal('indexedDB', fake.factory);
+    fake.records.set('book-1', { id: 'book-1', ...source() }); // kept on an earlier visit
+    expect(await hasPdfSource('book-1')).toBe(false);
+    expect(await deletePdfSource('book-1')).toBe(false);
+    opts.failOpen = false;
+    expect(await deletePdfSource('book-1')).toBe(true);
+    expect(fake.records.has('book-1')).toBe(false);
   });
 
   it('a record someone else wrote there is checked before it is used', async () => {

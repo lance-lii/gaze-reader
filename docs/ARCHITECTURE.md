@@ -8,9 +8,10 @@ Everything runs locally. Video never leaves the device. The MediaPipe face-landm
 (data, ~3.8 MB) ships with the app and the extension: `scripts/fetch-face-model.mjs` downloads it
 at build time into `public/mediapipe/models/` and refuses a file whose SHA-256 isn't the pinned
 one, and `faceTracker.ts` loads it from the app's own origin (`FACE_LANDMARKER_MODEL_PATH`),
-falling back to Google's storage only when that copy is missing. The built web app carries a
-Content-Security-Policy meta tag (vite.config.ts): scripts from the app's own files, WebAssembly
-and the hashed inline theme script only.
+falling back to Google's storage only when the server says that copy is missing (not when it
+can't be reached or answers with an error: that is reported as `model-load-failed`). The built web
+app carries a Content-Security-Policy meta tag (vite.config.ts): scripts from the app's own files,
+WebAssembly and the hashed inline theme script only.
 
 ```
  camera ─► FaceLandmarker ─► EyeFeatures ─► GazeModel (ridge regression, calibrated)
@@ -696,6 +697,8 @@ lines: PdfLineBox[] }` from the same row and column grouping the text reconstruc
 the controller stores it under the library's id in a database of its own (`pdfStore.ts`,
 `gazeReaderPdf`: megabytes per book, and no schema upgrade of the library's data; validated on
 read; kept in memory for the session when IndexedDB is missing or full; at most 64 MB per file).
+Removing the book deletes it; when that fails (`deletePdfSource` resolves false), the "Removed"
+message says that the PDF is still there and offers to try again.
 
 `ReaderView.openPages(book, source, position)` renders one `section.gr-pdf-page` per page (its
 aspect ratio from the page size): a `<canvas>` that `PdfDocumentHandle.render` draws when an
