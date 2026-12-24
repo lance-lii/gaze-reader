@@ -711,8 +711,11 @@ line model's top-to-bottom order can't represent): nothing fires there by itself
 the page's corner says to use a key or a gesture. The controller chooses the view per book
 (`localStorage` `pdfView.<id>`, default text), switches with the `toggle-pdf-view` command (V, a
 top-bar button shown only when a source is kept) by rendering the other view at the same fraction
-and starting the session over, and closes the pdf.js document with the session. Not in the
-Artifact build (its content policy blocks a document's embedded fonts).
+and starting the session over, and closes the pdf.js document with the session. A switch has a
+sequence number of its own (`viewSeq`), so it never calls off a book that is loading; a book that
+finishes opening wins over a switch in flight. Picking the open PDF's file again stores its source
+and leaves the reader where they are. Not in the Artifact build (its content policy blocks a
+document's embedded fonts).
 
 ### E · Dewey the buddy — `src/buddy/{buddy,avatar,quips,styles}.ts`
 
