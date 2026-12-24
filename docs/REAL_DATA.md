@@ -330,8 +330,10 @@ Settings → Advanced → **Eye-picture network** loads the `weights.json` the t
 (`.data/eott/cnn/weights.json`, or the folder you gave `--out`). It is kept in this browser only.
 A network trained with `--inputs eyes+head+tracker` is refused: the app does not give the network
 the tracker's answer. While one is loaded, the eye region of each camera frame goes to a
-background thread, which answers with the two numbers. The thread gets one picture at a time: on
-a machine that needs longer than a frame for each, the frames in between go without an answer.
+background thread, which answers with the two numbers. The thread gets one picture at a time, and only
+the newest frame waits for it: on a machine that needs longer than a frame for each, some frames go
+without an answer. The app passes over those; it does not count them as lost tracking. A machine
+that needs more than 50 ms for each gets no answers in time, and so no gaze.
 The next full calibration is then built on those answers. If the network has not answered for
 enough of the calibration's frames, the calibration is made the ordinary way. A calibration made
 on a network only works while that same network is running; without it, or once a retrained file

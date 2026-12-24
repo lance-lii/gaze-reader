@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { FeatureFrame } from '../types';
+import { TrackingStateMachine } from '../app/logic';
+import { PageEndDetector, lastFullyVisibleLine } from '../reading/pageEndDetector';
+import { makeDocument } from '../reading/testLayouts';
+import type { FeatureFrame, GazeModel, LineEstimate } from '../types';
 import { EYE_CORNERS } from './eyeNet';
 import { EYE_NET_MAX_WAIT_MS, EyeNetRunner, type EyeNetRunnerDeps, type EyeNetWorkerLike } from './eyeNetRunner';
+import { noise } from './eyeNet.fixture';
 import type { EyeNetReply, EyeNetRequest } from './eyeNetWorker';
 import { FEATURE_INDEX, FEATURE_NAMES } from './features';
+import { WebcamGazeSource } from './webcamGazeSource';
 
 const SHAPE = { id: 'net-1', width: 60, height: 36, span: 1.7, extras: 5 };
 const W = 640;
@@ -26,6 +31,7 @@ function harness(shape = SHAPE) {
   let nextTimer = 0;
   let terminated = false;
   let bitmapFails = false;
+  let now = 0;
   let waits: Promise<unknown>[] = [];
   const worker: EyeNetWorkerLike = {
     postMessage: (m) => void sent.push(m),
@@ -53,6 +59,7 @@ function harness(shape = SHAPE) {
       return nextTimer;
     },
     clearTimeout: (h) => void timers.delete(h as number),
+    now: () => now,
   };
   const runner = new EyeNetRunner({ some: 'weights' }, shape, deps, (m) => failures.push(m));
   const reply = (r: EyeNetReply): void => worker.onmessage?.({ data: r });
@@ -67,6 +74,10 @@ function harness(shape = SHAPE) {
     worker,
     get terminated() {
       return terminated;
+    },
+    /** Moves the clock on (timers only fire when a test fires them). */
+    pass: (ms: number) => {
+      now += ms;
     },
     failBitmaps: (fails = true) => {
       bitmapFails = fails;
@@ -164,7 +175,7 @@ describe('EyeNetRunner', () => {
     expect(h.frames()[0].extra).toBeNull();
   });
 
-  it('keeps frames in order: those that are not asked about wait behind the one that is', async () => {
+  it('keeps frames in order: those that are not asked about wait behind the ones that are', async () => {
     const h = harness();
     h.reply({ type: 'ready', id: 'net-1' });
     const out: FeatureFrame[] = [];
@@ -174,11 +185,13 @@ describe('EyeNetRunner', () => {
     await h.settle();
     const [a] = h.frames();
     // An answer to a frame nobody is waiting for lets nothing out of turn.
-    h.reply({ type: 'answer', seq: a.seq + 1, x: 0, y: 0 });
+    h.reply({ type: 'answer', seq: a.seq + 7, x: 0, y: 0 });
     expect(out).toEqual([]);
     h.reply({ type: 'answer', seq: a.seq, x: 0, y: 0 });
+    expect(out.map((f) => f.t)).toEqual([1]);
+    h.reply({ type: 'answer', seq: h.frames()[1].seq, x: 0, y: 0 });
     expect(out.map((f) => f.t)).toEqual([1, 2, 3]);
-    expect(out.map((f) => f.features?.eyeNet !== undefined)).toEqual([true, false, false]);
+    expect(out.map((f) => f.features?.eyeNet !== undefined)).toEqual([true, true, false]);
   });
 
   it('lets a frame go without an answer after the wait, and ignores the answer if it comes later', async () => {
@@ -199,29 +212,62 @@ describe('EyeNetRunner', () => {
   it('gives a slow worker one picture at a time, also after the frame it is busy with has gone', async () => {
     const h = harness();
     h.reply({ type: 'ready', id: 'net-1' });
-    const out: number[] = [];
-    const submit = (t: number): void => h.runner.submit(SOURCE, W, H, landmarks(), frame(t), (x) => out.push(x.t));
+    const out: FeatureFrame[] = [];
+    const submit = (t: number): void => h.runner.submit(SOURCE, W, H, landmarks(), frame(t), (x) => out.push(x));
     submit(1);
+    await h.settle();
+    h.pass(EYE_NET_MAX_WAIT_MS);
+    [...h.timers.values()][0]();
+    expect(out.map((f) => f.t)).toEqual([1]);
+    // The worker still has the first picture: the next frame waits for it.
     submit(2);
     await h.settle();
     expect(h.frames()).toHaveLength(1);
-    // The frames wait their turn all the same.
-    expect(out).toEqual([]);
-    [...h.timers.values()][0]();
-    expect(out).toEqual([1, 2]);
-    // The worker still has the first picture: the next frame goes straight on without an answer.
-    submit(3);
-    await h.settle();
-    expect(out).toEqual([1, 2, 3]);
-    expect(h.frames()).toHaveLength(1);
-    // Its late answer says it is free again.
+    // The first picture took 60 ms, so the second frame cannot have its answer in time: it goes on without.
+    h.pass(10);
     h.reply({ type: 'answer', seq: h.frames()[0].seq, x: 0, y: 0 });
-    submit(4);
+    expect(out.map((f) => f.t)).toEqual([1, 2]);
+    expect(h.frames()).toHaveLength(1);
+    expect(h.bitmaps[1].closed).toBe(true);
+    // Now the worker is free.
+    submit(3);
     await h.settle();
     expect(h.frames()).toHaveLength(2);
     h.reply({ type: 'answer', seq: h.frames()[1].seq, x: 0, y: 0 });
-    expect(out).toEqual([1, 2, 3, 4]);
-    expect(h.runner.takeCounts()).toEqual({ answered: 1, missed: 3 });
+    expect(out.map((f) => f.t)).toEqual([1, 2, 3]);
+    expect(out.map((f) => f.eyeNetBusy === true)).toEqual([true, true, false]);
+    expect(h.runner.takeCounts()).toEqual({ answered: 1, missed: 2 });
+    expect(h.timers.size).toBe(0);
+  });
+
+  it('keeps only the newest frame waiting for a busy worker, and asks about it next', async () => {
+    const h = harness();
+    h.reply({ type: 'ready', id: 'net-1' });
+    const out: FeatureFrame[] = [];
+    for (const t of [1, 2, 3]) h.runner.submit(SOURCE, W, H, landmarks(), frame(t), (x) => out.push(x));
+    await h.settle();
+    expect(h.frames()).toHaveLength(1);
+    expect(h.bitmaps.map((b) => b.closed)).toEqual([false, true, false]);
+    h.pass(20);
+    h.reply({ type: 'answer', seq: h.frames()[0].seq, x: 0, y: 0 });
+    expect(h.frames()).toHaveLength(2);
+    h.reply({ type: 'answer', seq: h.frames()[1].seq, x: 0, y: 0 });
+    expect(out.map((f) => [f.t, f.features?.eyeNet !== undefined, f.eyeNetBusy === true])).toEqual([
+      [1, true, false],
+      [2, false, true],
+      [3, true, false],
+    ]);
+  });
+
+  it('closes the picture of a waiting frame when it stops', async () => {
+    const h = harness();
+    h.reply({ type: 'ready', id: 'net-1' });
+    const out: FeatureFrame[] = [];
+    for (const t of [1, 2]) h.runner.submit(SOURCE, W, H, landmarks(), frame(t), (x) => out.push(x));
+    await h.settle();
+    h.runner.dispose();
+    expect(out.map((f) => f.t)).toEqual([1, 2]);
+    expect(h.bitmaps[1].closed).toBe(true);
   });
 
   it('asks about the next frame whatever became of the last one', async () => {
@@ -263,6 +309,8 @@ describe('EyeNetRunner', () => {
       const submit = (): void => h.runner.submit(SOURCE, W, H, landmarks(), frame(out.length), (x) => out.push(x));
       await play(h, submit);
       expect(out, ending).toHaveLength(1);
+      // Only a frame the network had no time for is marked: the others say something about the picture.
+      expect(out[0].eyeNetBusy, ending).toBe(ending === 'a picture that never comes' ? true : undefined);
       submit();
       await h.settle();
       h.reply({ type: 'answer', seq: h.frames().at(-1)!.seq, x: 0, y: 0 });
@@ -274,8 +322,15 @@ describe('EyeNetRunner', () => {
   describe('with a worker that takes its time', () => {
     afterEach(() => void vi.useRealTimers());
 
-    /** Runs `seconds` of camera at 30 a second past a worker that needs `cost(ms so far)` for a picture. */
-    async function run(seconds: number, cost: (t: number) => number): Promise<{ share: number[]; mostQueued: number }> {
+    /**
+     * Runs `seconds` of camera past a worker that needs `cost(ms so far)` for a picture; frames come
+     * up to `jitter` ms early or late.
+     */
+    async function run(
+      seconds: number,
+      cost: (t: number) => number,
+      { fps = 30, jitter = 0, emit = () => {} }: { fps?: number; jitter?: number; emit?: (frame: FeatureFrame) => void } = {},
+    ): Promise<{ share: number[]; mostQueued: number }> {
       vi.useFakeTimers();
       let queued = 0;
       let mostQueued = 0;
@@ -301,24 +356,108 @@ describe('EyeNetRunner', () => {
         bitmapOf: async () => ({ close: () => {} }) as unknown as ImageBitmap,
         setTimeout: (fn, ms) => setTimeout(fn, ms),
         clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+        now: () => Date.now(),
       });
       worker.onmessage?.({ data: { type: 'ready', id: 'net-1' } });
       /** The share of frames that got an answer, second by second. */
       const share: number[] = [];
-      for (let i = 1; i <= seconds * 30; i++) {
-        runner.submit(SOURCE, W, H, landmarks(), frame(i), () => {});
-        await vi.advanceTimersByTimeAsync(i % 3 === 0 ? 34 : 33);
-        if (i % 30 !== 0) continue;
+      const random = noise(5);
+      let at = 0;
+      for (let i = 1; i <= seconds * fps; i++) {
+        runner.submit(SOURCE, W, H, landmarks(), frame(at), emit);
+        const next = Math.max(at, Math.round((i * 1000) / fps + jitter * random()));
+        await vi.advanceTimersByTimeAsync(next - at);
+        at = next;
+        if (i % fps !== 0) continue;
         const { answered, missed } = runner.takeCounts();
         share.push(answered / (answered + missed));
       }
       return { share, mostQueued };
     }
 
-    it('keeps getting answers for every second frame from one that needs longer than a frame', async () => {
+    it('keeps getting answers from one that needs longer than a frame', async () => {
       const { share, mostQueued } = await run(30, () => 45);
       expect(mostQueued).toBe(1);
       expect(Math.min(...share)).toBeGreaterThan(0.4);
+    });
+
+    it('loses hardly a frame when it keeps up on average but frames come unevenly', async () => {
+      const mean = (share: number[]): number => share.reduce((a, b) => a + b, 0) / share.length;
+      expect(mean((await run(30, () => 28, { jitter: 10 })).share)).toBeGreaterThan(0.95);
+      expect(mean((await run(30, () => 15, { fps: 60, jitter: 5 })).share)).toBeGreaterThan(0.95);
+    });
+
+    /**
+     * A reader who looks away for the first 4 s, then reads the last line to its end, on a
+     * calibration that only knows what the network says.
+     */
+    async function readLastLine(cost: number, fps: number): Promise<{ turned: boolean; states: string[] }> {
+      const layout = makeDocument({ lines: 40, paragraphLines: [99, 99], seed: 1 }).layoutAt(0, { viewport: { left: 0, top: 0, right: 1024, bottom: 861 } });
+      const L = lastFullyVisibleLine(layout);
+      const line = layout.lines[L];
+      let onFrame: (f: FeatureFrame) => void = () => {};
+      let t = 0;
+      const model: GazeModel = {
+        viewport: { width: 1024, height: 861 },
+        trainedAt: 0,
+        predict: (f) => (f.eyeNet ? { x: line.left + (t < 6400 ? 0.1 : 0.85) * (line.right - line.left), y: line.centerY } : null),
+        toJSON: () => ({ version: 1 }),
+      };
+      const gaze = new WebcamGazeSource({
+        features: { running: true, start: async () => {}, stop: () => {}, onFrame: (cb) => ((onFrame = cb), () => {}) },
+        getModel: () => model,
+        now: () => t,
+      });
+      void gaze.start();
+      const pageEnd = new PageEndDetector();
+      const tracking = new TrackingStateMachine();
+      tracking.reset(0);
+      const estimate = (kind: LineEstimate['lastSaccade'], fixationsOnPage: number): LineEstimate => ({
+        t,
+        lineIndex: L,
+        probability: 0.9,
+        posterior: layout.lines.map((_, i) => (i === L ? 0.9 : i === L - 2 ? 0.1 : 0)),
+        progressX: 0,
+        lastSaccade: kind,
+        driftY: 0,
+        fixationsOnPage,
+      });
+      let turned = false;
+      gaze.onSample((s) => {
+        tracking.push(s);
+        if (t < 6000) return;
+        const e = t < 6200 ? estimate('return-sweep', 10) : t < 6400 ? estimate('regression', 11) : estimate('forward', 12);
+        if (pageEnd.update({ t: s.t, gaze: s, estimate: e, layout }).trigger) turned = true;
+      });
+      const states: string[] = [];
+      await run(12, () => cost, {
+        fps,
+        emit: (f) => {
+          t = f.t;
+          onFrame(t < 4000 ? { t, faceFound: false, features: null, quality: 0 } : f);
+          if (t > 5000 || (t > 3000 && t < 4000)) states.push(tracking.evaluate(t, { phase: 'running', kind: 'webcam', autoScroll: true }).state);
+        },
+      });
+      return { turned, states };
+    }
+
+    it('still turns pages, and sees the reader come back, when only some frames get an answer', async () => {
+      for (const [cost, fps] of [
+        [35, 30],
+        [45, 30],
+        [20, 60],
+      ]) {
+        const { turned, states } = await readLastLine(cost, fps);
+        expect(turned, `${cost} ms at ${fps} fps`).toBe(true);
+        expect(states[0]).toBe('no-face');
+        expect(states.at(-1), `${cost} ms at ${fps} fps`).toBe('tracking');
+      }
+    });
+
+    it('counts as lost tracking when no frame gets an answer', async () => {
+      const { turned, states } = await readLastLine(60, 30);
+      expect(turned).toBe(false);
+      expect(new Set(states)).toEqual(new Set(['no-face']));
     });
 
     it('has every frame answered again as soon as a slow spell is over', async () => {
