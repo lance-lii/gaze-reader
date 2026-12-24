@@ -162,18 +162,22 @@ function landmarkerOptions(modelAssetPath: string, delegate: Delegate): FaceLand
 }
 
 /**
- * `cfg.modelAssetPath` when it can be fetched, else the fallback. Asked with a HEAD request, so a
- * missing copy costs one small request instead of a failed start. (A dev server answers unknown
- * paths with its HTML page: that is not a model either.)
+ * `cfg.modelAssetPath`, or the fallback when the server says there is no such file. Asked with a
+ * HEAD request, so a missing copy costs one small request instead of a failed start. (A dev server
+ * answers unknown paths with its HTML page: that is not a model either.) A check that fails any
+ * other way (offline, a server error, HEAD refused) says nothing about the copy, so the copy is
+ * used, and loading it succeeds or reports the failure: PRIVACY.md promises that only an app
+ * without a model of its own asks Google for one.
  */
 async function usableModelPath(cfg: LandmarkerConfig): Promise<string> {
   const fallback = cfg.fallbackModelAssetPath;
   if (!fallback || fallback === cfg.modelAssetPath || typeof fetch !== 'function') return cfg.modelAssetPath;
   try {
     const res = await fetch(cfg.modelAssetPath, { method: 'HEAD' });
-    if (res.ok && !/text\/html/i.test(res.headers.get('content-type') ?? '')) return cfg.modelAssetPath;
+    const missing = res.ok ? /text\/html/i.test(res.headers.get('content-type') ?? '') : res.status === 404 || res.status === 410;
+    if (!missing) return cfg.modelAssetPath;
   } catch {
-    /* unreachable: use the fallback */
+    return cfg.modelAssetPath; // unreachable, not missing
   }
   console.warn('[gaze] This copy of the app has no face model of its own; fetching it from Google’s model storage instead.');
   return fallback;

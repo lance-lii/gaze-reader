@@ -33,6 +33,26 @@ describe('the eye-picture network kept in this browser', () => {
     expect(loadStoredEyeNet()?.shape.id).toBe('test-net');
   });
 
+  it('keeps nothing when the network was trained on more than the app can give it, and says what to train instead', () => {
+    /** The fixture network, with `n` inputs besides the pictures. */
+    const taking = (n: number): string => {
+      const w = weights();
+      const [first, last] = w.dense;
+      const nin = 2 * w.convs[1].out + n;
+      return JSON.stringify({ ...w, dense: [{ ...first, in: nin, w: new Array(first.out * nin).fill(0.1) }, last], extraMean: new Array(n).fill(0), extraSd: new Array(n).fill(1) });
+    };
+    // --inputs eyes+head+tracker: the head's five numbers and the tracker's two.
+    const result = storeEyeNet(taking(7));
+    expect(result).toEqual({ ok: false, problem: expect.stringContaining('--inputs eyes+head') });
+    expect(checkEyeNet(JSON.parse(taking(7)))).toBeNull();
+    expect(loadStoredEyeNet()).toBeNull();
+    // --inputs eyes, and the default eyes+head.
+    for (const n of [0, 5]) {
+      expect(storeEyeNet(taking(n)).ok).toBe(true);
+      expect(loadStoredEyeNet()?.shape.extras).toBe(n);
+    }
+  });
+
   it('does not read a file far larger than a network', () => {
     const result = storeEyeNet(' '.repeat(EYE_NET_MAX_BYTES + 1));
     expect(result).toEqual({ ok: false, problem: expect.stringContaining('too large') });
