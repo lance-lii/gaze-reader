@@ -1554,6 +1554,34 @@ describe('AppController', () => {
       expect(overlays.eyeNets).toEqual(['test-net']);
     });
 
+    it('drops the calibration when a retrained network of the same name takes the place of its own, not when the same file is loaded again', async () => {
+      const workers = stubWorker();
+      keepNetwork();
+      const { camera } = await readWithWebcam(modelOn('test-net'));
+      await until(() => workers.length === 1, 'the background thread');
+      app.bus.emit('command', { name: 'open-settings' });
+      const input = document.querySelector<HTMLInputElement>('.gr-settings__eyenet-file')!;
+      const block = () => document.querySelector('.gr-set-eyenet')!.textContent ?? '';
+      const choose = (text: string): void => {
+        Object.defineProperty(input, 'files', { configurable: true, value: [new File([text], 'weights.json', { type: 'application/json' })] });
+        input.dispatchEvent(new Event('change'));
+      };
+      choose(JSON.stringify(eyeNetWeights(), null, 2)); // the same numbers, laid out differently
+      await until(() => workers.length === 2, 'the same network to start again');
+      expect(block()).toContain('Your calibration uses it');
+      expect(camera.running()).toBe(true);
+
+      const retrained = eyeNetWeights({}, 8);
+      choose(JSON.stringify(retrained));
+      await until(() => workers.length === 3, 'the retrained network to start');
+      expect(block()).toContain('Loaded in place of the one your calibration was made with. Calibrate again to use it.');
+      expect(block()).toContain('It is used from your next full calibration');
+      expect(JSON.parse(localStorage.getItem(NET_KEY)!)).toEqual(retrained);
+      // Nothing to track with until then.
+      await until(() => !camera.running(), 'the camera to stop');
+      expect(document.querySelector('.gr-pill')!.getAttribute('aria-label')).toContain('Not calibrated');
+    });
+
     it('loads a file from Settings, starts it at once, and removing it takes the calibration made on it along', async () => {
       const workers = stubWorker();
       await readWithWebcam(calibratedModel());

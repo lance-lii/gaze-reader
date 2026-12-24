@@ -334,7 +334,8 @@ background thread, which answers with the two numbers. The thread gets one pictu
 a machine that needs longer than a frame for each, the frames in between go without an answer.
 The next full calibration is then built on those answers. If the network has not answered for
 enough of the calibration's frames, the calibration is made the ordinary way. A calibration made
-on a network only works while that same network is running; without it the app asks for a new one.
+on a network only works while that same network is running; without it, or once a retrained file
+has taken its place (even one with the same name), the app asks for a new one.
 The accuracy test scores it next to the other calibrations.
 
 ### Limits

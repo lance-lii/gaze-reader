@@ -36,6 +36,14 @@ export function loadStoredEyeNet(): StoredEyeNet | null {
   return raw === null ? null : checkEyeNet(raw);
 }
 
+/**
+ * Whether two files hold the same network. The id does not say: the trainer builds it from its
+ * options, so a network trained again on other data or for longer has the id of the first.
+ */
+export function sameEyeNet(a: StoredEyeNet, b: StoredEyeNet): boolean {
+  return JSON.stringify(a.weights) === JSON.stringify(b.weights);
+}
+
 export type StoreEyeNetResult = { ok: true; net: StoredEyeNet } | { ok: false; problem: string };
 
 /** Reads a network file's text and keeps it. Nothing is kept unless it reads as a network. */
