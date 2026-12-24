@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppEvents, EyeFeatures, FeatureFrame, FeatureSource, GazeModel, LightingSignature, LightingStats, Point, Unsubscribe } from '../types';
 import { createEventBus } from '../core/events';
-import { asRidgeGazeModel, deserializeGazeModel, evaluateModel, measureOffset, refineGazeModel, trainGazeModel } from '../gaze/calibrationModel';
+import { asRidgeGazeModel, deserializeGazeModel, evaluateModel, measureOffset, modelZoomChanged, refineGazeModel, trainGazeModel } from '../gaze/calibrationModel';
 import { buildLightingSignature } from '../gaze/lighting';
 import { accuracyCheckView } from '../app/logic';
 import {
@@ -336,6 +336,15 @@ function resultsCard(ctx: ReturnType<typeof setup>) {
   };
 }
 
+/** The browser window's size, pixel ratio and place; what is left out goes back to the default. */
+function setWindow(o: { width?: number; height?: number; dpr?: number; screenX?: number }): void {
+  const define = (name: string, value: number) => Object.defineProperty(window, name, { configurable: true, value });
+  define('innerWidth', o.width ?? VW);
+  define('innerHeight', o.height ?? VH);
+  define('devicePixelRatio', o.dpr ?? 1);
+  define('screenX', o.screenX ?? 0);
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
 });
@@ -422,13 +431,6 @@ describe('CalibrationOverlay — standard flow', () => {
   });
 
   describe('starts the dots over when the viewport changes (regression: old and new positions mixed)', () => {
-    const setWindow = (o: { width?: number; height?: number; dpr?: number; screenX?: number }): void => {
-      const define = (name: string, value: number) => Object.defineProperty(window, name, { configurable: true, value });
-      define('innerWidth', o.width ?? VW);
-      define('innerHeight', o.height ?? VH);
-      define('devicePixelRatio', o.dpr ?? 1);
-      define('screenX', o.screenX ?? 0);
-    };
     afterEach(() => setWindow({}));
 
     async function calibrateWith(change: () => void, when: 'targets' | 'validating') {
@@ -621,6 +623,30 @@ describe('CalibrationOverlay — standard flow', () => {
     await vi.advanceTimersByTimeAsync(30_000); // away for half a minute: nothing moves on
     expect(ctx.events.filter((e) => e.phase === 'point' && e.message === 'retry')).toHaveLength(0);
     expect(ctx.events.at(-1)?.index).toBe(index);
+    Reflect.deleteProperty(document, 'visibilityState');
+    ctx.q<HTMLButtonElement>('.gr-cal-pause [data-action="continue"]').click();
+    await advanceUntil(() => ctx.root.dataset.phase === 'results', 120_000, 250);
+    ctx.q<HTMLButtonElement>('[data-action="use"]').click();
+    expect((await done)?.report.quality).toBe('excellent');
+    ctx.sim.stop();
+  });
+
+  it('stays paused when the tab is hidden while it looks for your eyes (regression: it resumed in the hidden tab and used up its attempts)', async () => {
+    const ctx = setup();
+    const done = ctx.overlay.run();
+    await startCalibration(ctx);
+    await vi.advanceTimersByTimeAsync(3000);
+    ctx.sim.reader.faceFound = false;
+    await vi.advanceTimersByTimeAsync(2600);
+    expect(ctx.root.dataset.paused).toBe('face');
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(ctx.root.dataset.paused).toBe('user');
+    const seen = ctx.events.length;
+    ctx.sim.reader.faceFound = true; // the camera sees the reader again, behind another tab
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(ctx.root.dataset.paused).toBe('user');
+    expect(ctx.events).toHaveLength(seen);
     Reflect.deleteProperty(document, 'visibilityState');
     ctx.q<HTMLButtonElement>('.gr-cal-pause [data-action="continue"]').click();
     await advanceUntil(() => ctx.root.dataset.phase === 'results', 120_000, 250);
@@ -880,6 +906,69 @@ describe('CalibrationOverlay — quick mode', () => {
     ctx.overlay.cancel();
     await done;
     ctx.sim.stop();
+  });
+});
+
+describe('CalibrationOverlay — a refresh at another device pixel ratio', () => {
+  afterEach(() => setWindow({}));
+
+  /**
+   * Calibrated at a pixel ratio of 1, corrected at `dpr`. A zoom shows calibration-time px at
+   * 1 / dpr of their size in today's px; on another monitor (`sameMapping`) nothing else changed.
+   */
+  async function correctAt(dpr: number, o: { mode?: 'quick' | 'check'; sameMapping?: boolean; dprKnown?: boolean; wrapped?: boolean; shift?: readonly number[] } = {}) {
+    setWindow({});
+    let base = baseModel(5);
+    expect(base.dprAtCalibration).toBe(1);
+    if (o.dprKnown === false) base = base.withAdjustment(base.adjustment, { viewport: base.viewport, trainedAt: base.trainedAt, dprAtCalibration: null });
+    const scale = o.sameMapping ? 1 : 1 / dpr;
+    const shift = o.shift ?? [];
+    const wrapped: GazeModel = {
+      predict: (f) => {
+        const p = base.predict(f);
+        return p ? { x: p.x * scale, y: p.y * scale } : null;
+      },
+      viewport: base.viewport,
+      trainedAt: base.trainedAt,
+      toJSON: () => base.toJSON(),
+    };
+    setWindow({ width: VW * scale, height: VH * scale, dpr });
+    const ctx = setup({ mode: o.mode ?? 'quick', baseModel: o.wrapped ? wrapped : base });
+    ctx.sim.reader.zoom = scale;
+    ctx.sim.reader.shift = [...shift];
+    const done = ctx.overlay.run();
+    await startCalibration(ctx);
+    await advanceUntil(() => ctx.root.dataset.phase === 'results', 60_000, 250);
+    visibleButton(ctx.shadow, 'use')!.click();
+    const { model } = (await done)!;
+    ctx.sim.stop();
+    ctx.overlay.destroy();
+    expect(modelZoomChanged(model)).toBe(false); // nothing asks for another refresh
+    const places = [0.1, 0.3, 0.5, 0.7, 0.9].flatMap((y) => [0.2, 0.5, 0.8].map((x) => ({ x, y })));
+    const today = samplesAt(places, shift, 79).map((s) => ({ ...s, target: { x: s.target.x * scale, y: s.target.y * scale } }));
+    return evaluateModel(model, today).meanErrorPx;
+  }
+
+  it.each([0.8, 0.9, 1.1, 1.25, 1.5])('takes a browser zoom out whole (×%s; regression: about a third of it, then no further offer)', async (zoom) => {
+    expect(await correctAt(zoom)).toBeLessThan(12);
+    expect(await correctAt(zoom, { shift: READS_LOW })).toBeLessThan(20); // sitting differently as well
+  });
+
+  it('so does "Correct it" in the accuracy check', async () => {
+    expect(await correctAt(1.25, { mode: 'check' })).toBeLessThan(12);
+  });
+
+  it('takes the zoom out once when a wrapper has already scaled for it (the extension’s model)', async () => {
+    expect(await correctAt(1.25, { wrapped: true })).toBeLessThan(12);
+    expect(await correctAt(0.8, { wrapped: true })).toBeLessThan(12);
+  });
+
+  it.each([0.5, 0.8, 1.1, 1.25, 2])('does not take a monitor of another pixel density for a zoom (×%s)', async (dpr) => {
+    for (const shift of [[], READS_LOW]) {
+      // Without a known ratio there is no zoom to correct: the plain refresh.
+      const plain = await correctAt(dpr, { sameMapping: true, dprKnown: false, shift });
+      expect(await correctAt(dpr, { sameMapping: true, shift })).toBeCloseTo(plain, 9);
+    }
   });
 });
 

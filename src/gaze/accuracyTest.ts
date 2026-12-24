@@ -389,11 +389,12 @@ export function signTest(wins: number, losses: number): number {
   const n = wins + losses;
   if (n === 0) return 1;
   const k = Math.min(wins, losses);
-  let term = 0.5 ** n; // C(n, 0) / 2^n
-  let tail = term;
+  // In logs: 2^-n itself is 0 from 1075 dots on, which pooled recordings reach.
+  let logTerm = -n * Math.LN2; // C(n, 0) / 2^n
+  let tail = Math.exp(logTerm);
   for (let i = 1; i <= k; i++) {
-    term *= (n - i + 1) / i;
-    tail += term;
+    logTerm += Math.log((n - i + 1) / i);
+    tail += Math.exp(logTerm);
   }
   return Math.min(1, 2 * tail);
 }

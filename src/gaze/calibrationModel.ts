@@ -1658,6 +1658,25 @@ export function modelZoomChanged(model: GazeModel | null | undefined): boolean {
   return dpr !== null && Math.abs(dpr - model.dprAtCalibration) > 1e-3;
 }
 
+/**
+ * The model for today's CSS px if the changed device pixel ratio is a page zoom: its predictions
+ * scaled about the viewport's corner, which a zoom leaves in place. Null when the ratio has not
+ * changed or is unknown (old models). A monitor of another pixel density changes the ratio too,
+ * without this scale, so the caller has to check which of the two fits. `dprAtCalibration` is kept.
+ */
+export function rescaledForZoom(model: RidgeGazeModel): RidgeGazeModel | null {
+  const then = model.dprAtCalibration;
+  const now = currentDevicePixelRatio();
+  if (then === null || !(then > 0) || now === null || !modelZoomChanged(model)) return null;
+  const k = then / now;
+  const o = currentScreenOrigin();
+  const adj = model.adjustment;
+  return model.withAdjustment(
+    { sx: k * adj.sx, ox: k * adj.ox + (1 - k) * o.x, sy: k * adj.sy, oy: k * adj.oy + (1 - k) * o.y },
+    { viewport: model.viewport, trainedAt: model.trainedAt },
+  );
+}
+
 // ─────────────────────────────── Internals ───────────────────────────────────
 
 function prepareRows(

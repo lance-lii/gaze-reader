@@ -241,6 +241,18 @@ describe('accuracy test: the arithmetic', () => {
     // 2 * (C(12,0) + C(12,1) + C(12,2)) / 2^12
     expect(signTest(10, 2)).toBeCloseTo((2 * (1 + 12 + 66)) / 4096, 12);
   });
+
+  it('runs the sign test on many pooled dots (regression: 2^-n is 0 from 1075 dots on, so a tie came out as p = 0)', () => {
+    expect(signTest(537, 537)).toBe(1);
+    expect(signTest(540, 540)).toBe(1);
+    expect(signTest(5000, 5000)).toBe(1);
+    // Exact binomial tails, summed in integers.
+    expect(signTest(575, 550)).toBeCloseTo(0.4743, 4);
+    expect(signTest(550, 575)).toBe(signTest(575, 550));
+    const far = signTest(700, 500);
+    expect(far).toBeGreaterThan(0);
+    expect(far).toBeLessThan(1e-7);
+  });
 });
 
 describe('accuracy test: a session recorded with an eye-picture network running', () => {

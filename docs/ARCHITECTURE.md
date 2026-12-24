@@ -269,7 +269,10 @@ load and `calibrationUpgradeNeeded(json)` / `savedCalibrationNeedsUpgrade()` tel
 for one recalibration. Every model stores a `CalibrationEnvironment`: the lighting signature built
 while the dots were shown, and an eyelid `AppearanceBaseline` (openness as a Theil–Sen line in the
 target's height, robust residual SD, squint median/SD). A quick refresh (`refineGazeModel`)
-replaces it: the refresh re-fits the offset under today's light. `measureOffset(model, samples)`
+replaces it: the refresh re-fits the offset under today's light. When `devicePixelRatio` has
+changed since calibration, the overlay fits the refresh twice, with the predictions scaled by the
+zoom ratio (`rescaledForZoom`) and as they are (a monitor of another pixel density), and keeps the
+one with the smaller leave-one-dot-out error. `measureOffset(model, samples)`
 is the accuracy check's measurement (mean signed prediction − target over the dots). Choose λ by **leave-one-target-out** cross-validation over a λ grid. Robustness:
 drop samples with blink > 0.5 and per-target outliers (> 2.5 MAD) before fitting. `predict`
 returns viewport px compensated for window moves since calibration (store `window.screenX/Y` at

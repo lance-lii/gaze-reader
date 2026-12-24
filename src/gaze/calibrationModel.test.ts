@@ -19,6 +19,7 @@ import {
   modelZoomChanged,
   qualityFromError,
   refineGazeModel,
+  rescaledForZoom,
   saveCalibration,
   savedCalibrationNeedsUpgrade,
   trainGazeModel,
@@ -381,6 +382,24 @@ describe('serialization', () => {
     delete legacy.dprAtCalibration;
     expect(modelZoomChanged(deserializeGazeModel(legacy))).toBe(false);
     expect(modelZoomChanged({ predict: () => null, viewport: VIEWPORT, trainedAt: 0, toJSON: () => ({ version: 1 }) })).toBe(false);
+  });
+
+  it('rescales its predictions about the viewport corner for a page zoom, and only when the zoom is known', () => {
+    const win: Record<string, unknown> = { screenX: 120, screenY: 40, outerHeight: 900, innerHeight: 800, devicePixelRatio: 2 };
+    win.top = win;
+    vi.stubGlobal('window', win);
+    const trained = trainGazeModel(collect(GRID, 25, 97), { viewport: VIEWPORT }).model;
+    const f = eyeFeatures(GRID[0], rng(99));
+    const before = trained.predict(f)!;
+    expect(rescaledForZoom(trained)).toBeNull();
+    win.devicePixelRatio = 2.5; // 125 %: the same place on the screen has smaller CSS coordinates
+    const after = rescaledForZoom(trained)!.predict(f)!;
+    expect(after.x).toBeCloseTo(before.x / 1.25, 6);
+    expect(after.y).toBeCloseTo(before.y / 1.25, 6);
+    const json = trained.toJSON() as unknown as Record<string, unknown>;
+    for (const dprAtCalibration of [undefined, null, 0, -1]) {
+      expect(rescaledForZoom(deserializeGazeModel({ ...json, dprAtCalibration })!)).toBeNull();
+    }
   });
 
   it('round-trips through JSON with bit-identical predictions', () => {
