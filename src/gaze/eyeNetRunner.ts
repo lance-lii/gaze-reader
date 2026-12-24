@@ -6,6 +6,10 @@
  * Frames leave in the order they came. One that gets no answer in time (the worker is busy, the
  * eyes are out of the picture) leaves without one rather than hold the others up; a calibration
  * made on the network skips such a frame as it skips a blink.
+ *
+ * The worker has one picture at a time. Frames that come while it is busy are not asked about, so
+ * a machine too slow for every frame still gets answers for some: pictures queued up behind each
+ * other would all come back too late.
  */
 import type { FeatureFrame } from '../types';
 import { eyeCorners, eyeNetExtras, eyeRegion } from './eyeNet';
@@ -42,14 +46,14 @@ export interface EyeNetShape {
 
 /** A frame waits this long for its answer, then goes on without it: under two frames at 30 a second. */
 export const EYE_NET_MAX_WAIT_MS = 50;
-/** With this many frames already waiting, a new one is not sent to the network at all. */
-export const EYE_NET_MAX_PENDING = 3;
 
 interface Pending {
   seq: number;
   frame: FeatureFrame;
   emit: (frame: FeatureFrame) => void;
   done: boolean;
+  /** Its picture is with the worker, which will reply to it even after the frame has gone. */
+  sent: boolean;
   timer: unknown;
 }
 
@@ -66,6 +70,12 @@ export class EyeNetRunner {
   readonly id: string;
   private readonly worker: EyeNetWorkerLike;
   private readonly pending: Pending[] = [];
+  /**
+   * The frame the network is busy with; no other is asked about meanwhile. From the moment its
+   * picture is asked for until the worker replies, which can be after the frame has gone, or
+   * until the frame goes if its picture was never sent.
+   */
+  private asking: Pending | null = null;
   private seq = 0;
   private ready = false;
   private dead = false;
@@ -114,19 +124,20 @@ export class EyeNetRunner {
     emit: (frame: FeatureFrame) => void,
   ): void {
     const features = frame.features;
-    const corners = features && this.running && this.pending.length < EYE_NET_MAX_PENDING ? eyeCorners(landmarks, frameWidth, frameHeight) : null;
+    const corners = features && this.running && !this.asking ? eyeCorners(landmarks, frameWidth, frameHeight) : null;
     const region = corners ? eyeRegion(corners, frameWidth, frameHeight, this.shape) : null;
     if (!features || !corners || !region) {
       // Nothing to ask the network: the frame still waits its turn behind those that are being asked about.
       if (features && this.running) this.missed++;
-      this.pending.push({ seq: -1, frame, emit, done: true, timer: null });
+      this.pending.push({ seq: -1, frame, emit, done: true, sent: false, timer: null });
       this.flush();
       return;
     }
     const seq = ++this.seq;
-    const entry: Pending = { seq, frame, emit, done: false, timer: null };
+    const entry: Pending = { seq, frame, emit, done: false, sent: false, timer: null };
     entry.timer = this.deps.setTimeout(() => this.settle(entry, null), EYE_NET_MAX_WAIT_MS);
     this.pending.push(entry);
+    this.asking = entry;
     const local = corners.map((c, i) => c - (i % 2 === 0 ? region.x : region.y));
     const extra = this.shape.extras > 0 ? eyeNetExtras(features.vector, FEATURE_INDEX) : null;
     let bitmap: Promise<ImageBitmap>;
@@ -136,16 +147,16 @@ export class EyeNetRunner {
       this.settle(entry, null);
       return;
     }
-    bitmap.then(
-      (b) => {
+    bitmap
+      .then((b) => {
         if (entry.done || this.dead) {
           b.close();
           return;
         }
         this.worker.postMessage({ type: 'frame', seq, bitmap: b, corners: local, extra }, [b]);
-      },
-      () => this.settle(entry, null),
-    );
+        entry.sent = true;
+      })
+      .catch(() => this.settle(entry, null));
   }
 
   /** How many frames got an answer and how many went without, since the last call. */
@@ -179,6 +190,7 @@ export class EyeNetRunner {
       this.fail(reply.message);
       return;
     }
+    if (this.asking?.seq === reply.seq) this.asking = null;
     const entry = this.pending.find((p) => p.seq === reply.seq);
     if (entry) this.settle(entry, Number.isFinite(reply.x) && Number.isFinite(reply.y) ? { x: reply.x, y: reply.y } : null);
   }
@@ -186,6 +198,7 @@ export class EyeNetRunner {
   private settle(entry: Pending, answer: { x: number; y: number } | null): void {
     if (entry.done) return;
     entry.done = true;
+    if (this.asking === entry && !entry.sent) this.asking = null;
     if (entry.timer !== null) this.deps.clearTimeout(entry.timer);
     entry.timer = null;
     if (answer && entry.frame.features) {

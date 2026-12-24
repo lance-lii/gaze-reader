@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FeatureFrame } from '../types';
 import { EYE_CORNERS } from './eyeNet';
-import { EYE_NET_MAX_PENDING, EYE_NET_MAX_WAIT_MS, EyeNetRunner, type EyeNetRunnerDeps, type EyeNetWorkerLike } from './eyeNetRunner';
+import { EYE_NET_MAX_WAIT_MS, EyeNetRunner, type EyeNetRunnerDeps, type EyeNetWorkerLike } from './eyeNetRunner';
 import type { EyeNetReply, EyeNetRequest } from './eyeNetWorker';
 import { FEATURE_INDEX, FEATURE_NAMES } from './features';
 
@@ -58,6 +58,7 @@ function harness(shape = SHAPE) {
   const reply = (r: EyeNetReply): void => worker.onmessage?.({ data: r });
   return {
     runner,
+    deps,
     sent,
     timers,
     bitmaps,
@@ -67,8 +68,8 @@ function harness(shape = SHAPE) {
     get terminated() {
       return terminated;
     },
-    failBitmaps: () => {
-      bitmapFails = true;
+    failBitmaps: (fails = true) => {
+      bitmapFails = fails;
     },
     /** Lets the bitmaps asked for so far arrive. */
     settle: async () => {
@@ -163,18 +164,21 @@ describe('EyeNetRunner', () => {
     expect(h.frames()[0].extra).toBeNull();
   });
 
-  it('keeps frames in order when answers come back out of order', async () => {
+  it('keeps frames in order: those that are not asked about wait behind the one that is', async () => {
     const h = harness();
     h.reply({ type: 'ready', id: 'net-1' });
-    const out: number[] = [];
-    for (const t of [1, 2, 3]) h.runner.submit(SOURCE, W, H, landmarks(), frame(t), (x) => out.push(x.t));
+    const out: FeatureFrame[] = [];
+    h.runner.submit(SOURCE, W, H, landmarks(), frame(1), (x) => out.push(x));
+    h.runner.submit(SOURCE, W, H, landmarks(), frame(2), (x) => out.push(x));
+    h.runner.submit(SOURCE, W, H, landmarks(), { t: 3, faceFound: false, features: null, quality: 0 }, (x) => out.push(x));
     await h.settle();
-    const [a, b, c] = h.frames();
-    h.reply({ type: 'answer', seq: c.seq, x: 0, y: 0 });
-    h.reply({ type: 'answer', seq: b.seq, x: 0, y: 0 });
+    const [a] = h.frames();
+    // An answer to a frame nobody is waiting for lets nothing out of turn.
+    h.reply({ type: 'answer', seq: a.seq + 1, x: 0, y: 0 });
     expect(out).toEqual([]);
     h.reply({ type: 'answer', seq: a.seq, x: 0, y: 0 });
-    expect(out).toEqual([1, 2, 3]);
+    expect(out.map((f) => f.t)).toEqual([1, 2, 3]);
+    expect(out.map((f) => f.features?.eyeNet !== undefined)).toEqual([true, false, false]);
   });
 
   it('lets a frame go without an answer after the wait, and ignores the answer if it comes later', async () => {
@@ -192,17 +196,138 @@ describe('EyeNetRunner', () => {
     expect(h.runner.takeCounts()).toEqual({ answered: 0, missed: 1 });
   });
 
-  it('does not queue more than a few frames behind a slow worker', async () => {
+  it('gives a slow worker one picture at a time, also after the frame it is busy with has gone', async () => {
     const h = harness();
     h.reply({ type: 'ready', id: 'net-1' });
     const out: number[] = [];
-    for (let t = 1; t <= EYE_NET_MAX_PENDING + 2; t++) h.runner.submit(SOURCE, W, H, landmarks(), frame(t), (x) => out.push(x.t));
+    const submit = (t: number): void => h.runner.submit(SOURCE, W, H, landmarks(), frame(t), (x) => out.push(x.t));
+    submit(1);
+    submit(2);
     await h.settle();
-    expect(h.frames()).toHaveLength(EYE_NET_MAX_PENDING);
-    // The extra frames wait their turn all the same.
+    expect(h.frames()).toHaveLength(1);
+    // The frames wait their turn all the same.
     expect(out).toEqual([]);
-    for (const f of h.frames()) h.reply({ type: 'answer', seq: f.seq, x: 0, y: 0 });
-    expect(out).toEqual([1, 2, 3, 4, 5]);
+    [...h.timers.values()][0]();
+    expect(out).toEqual([1, 2]);
+    // The worker still has the first picture: the next frame goes straight on without an answer.
+    submit(3);
+    await h.settle();
+    expect(out).toEqual([1, 2, 3]);
+    expect(h.frames()).toHaveLength(1);
+    // Its late answer says it is free again.
+    h.reply({ type: 'answer', seq: h.frames()[0].seq, x: 0, y: 0 });
+    submit(4);
+    await h.settle();
+    expect(h.frames()).toHaveLength(2);
+    h.reply({ type: 'answer', seq: h.frames()[1].seq, x: 0, y: 0 });
+    expect(out).toEqual([1, 2, 3, 4]);
+    expect(h.runner.takeCounts()).toEqual({ answered: 1, missed: 3 });
+  });
+
+  it('asks about the next frame whatever became of the last one', async () => {
+    const endings: Record<string, (h: ReturnType<typeof harness>, submit: () => void) => Promise<void>> = {
+      'an answer that says nothing': async (h, submit) => {
+        submit();
+        await h.settle();
+        h.reply({ type: 'answer', seq: h.frames()[0].seq, x: NaN, y: NaN });
+      },
+      'no picture': async (h, submit) => {
+        h.failBitmaps();
+        submit();
+        await h.settle();
+        h.failBitmaps(false);
+      },
+      'a picture that is refused at once': async (h, submit) => {
+        vi.spyOn(h.deps, 'bitmapOf').mockImplementationOnce(() => {
+          throw new Error('no picture');
+        });
+        submit();
+      },
+      'a picture that cannot be handed over': async (h, submit) => {
+        vi.spyOn(h.worker, 'postMessage').mockImplementationOnce(() => {
+          throw new Error('not cloneable');
+        });
+        submit();
+        await h.settle();
+      },
+      'a picture that never comes': async (h, submit) => {
+        vi.spyOn(h.deps, 'bitmapOf').mockImplementationOnce(() => new Promise(() => {}));
+        submit();
+        [...h.timers.values()][0]();
+      },
+    };
+    for (const [ending, play] of Object.entries(endings)) {
+      const h = harness();
+      h.reply({ type: 'ready', id: 'net-1' });
+      const out: FeatureFrame[] = [];
+      const submit = (): void => h.runner.submit(SOURCE, W, H, landmarks(), frame(out.length), (x) => out.push(x));
+      await play(h, submit);
+      expect(out, ending).toHaveLength(1);
+      submit();
+      await h.settle();
+      h.reply({ type: 'answer', seq: h.frames().at(-1)!.seq, x: 0, y: 0 });
+      expect(out, ending).toHaveLength(2);
+      expect(out[1].features?.eyeNet, ending).toEqual({ id: 'net-1', x: 0, y: 0 });
+    }
+  });
+
+  describe('with a worker that takes its time', () => {
+    afterEach(() => void vi.useRealTimers());
+
+    /** Runs `seconds` of camera at 30 a second past a worker that needs `cost(ms so far)` for a picture. */
+    async function run(seconds: number, cost: (t: number) => number): Promise<{ share: number[]; mostQueued: number }> {
+      vi.useFakeTimers();
+      let queued = 0;
+      let mostQueued = 0;
+      let busyUntil = 0;
+      const start = Date.now();
+      const worker: EyeNetWorkerLike = {
+        onmessage: null,
+        onerror: null,
+        terminate: () => {},
+        postMessage: (m) => {
+          if (m.type !== 'frame') return;
+          mostQueued = Math.max(mostQueued, ++queued);
+          const now = Date.now() - start;
+          busyUntil = Math.max(busyUntil, now) + cost(now);
+          setTimeout(() => {
+            queued--;
+            worker.onmessage?.({ data: { type: 'answer', seq: m.seq, x: 0, y: 0 } });
+          }, busyUntil - now);
+        },
+      };
+      const runner = new EyeNetRunner({}, SHAPE, {
+        createWorker: () => worker,
+        bitmapOf: async () => ({ close: () => {} }) as unknown as ImageBitmap,
+        setTimeout: (fn, ms) => setTimeout(fn, ms),
+        clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+      });
+      worker.onmessage?.({ data: { type: 'ready', id: 'net-1' } });
+      /** The share of frames that got an answer, second by second. */
+      const share: number[] = [];
+      for (let i = 1; i <= seconds * 30; i++) {
+        runner.submit(SOURCE, W, H, landmarks(), frame(i), () => {});
+        await vi.advanceTimersByTimeAsync(i % 3 === 0 ? 34 : 33);
+        if (i % 30 !== 0) continue;
+        const { answered, missed } = runner.takeCounts();
+        share.push(answered / (answered + missed));
+      }
+      return { share, mostQueued };
+    }
+
+    it('keeps getting answers for every second frame from one that needs longer than a frame', async () => {
+      const { share, mostQueued } = await run(30, () => 45);
+      expect(mostQueued).toBe(1);
+      expect(Math.min(...share)).toBeGreaterThan(0.4);
+    });
+
+    it('has every frame answered again as soon as a slow spell is over', async () => {
+      const { share, mostQueued } = await run(12, (t) => (t >= 3000 && t < 8000 ? 60 : 5));
+      expect(mostQueued).toBe(1);
+      expect(share.slice(0, 3)).toEqual([1, 1, 1]);
+      expect(share[5]).toBe(0); // slower than a frame waits
+      expect(share.slice(9)).toEqual([1, 1, 1]);
+    });
   });
 
   it('passes on a frame with no face, or with the eyes out of the picture, without asking', async () => {
