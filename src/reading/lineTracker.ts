@@ -449,6 +449,15 @@ const APPEARANCE_KEEP_DRIFT = 0.1;
  * reopened book weaker than a fresh start — early and unsafe turns on long gapless paragraphs.)
  */
 const RESET_KEEP_DRIFT = 0.5;
+/**
+ * New text at another size (setLayout(..., 'content')): the gaze bias is a distance on the screen,
+ * so the drift belief, in lines, is rescaled to the new pitch. This share is the fresh prior, in
+ * case the reader moved while changing it. Kept small: a slider changes the size in many steps,
+ * and each one mixes it in again (20 % per step lost the drift).
+ */
+const RESIZE_PRIOR = 0.05;
+/** Relative pitch changes up to this are measurement noise, not another text size. */
+const RESIZE_MIN_CHANGE = 0.01;
 /** At most this many appearance changes wait for their fixation (older ones are merged). */
 const MAX_PENDING_CHANGES = 8;
 /**
@@ -619,6 +628,7 @@ export class LineTracker {
     const old = this.layout;
     const oldStates = this.states;
     const oldJoint = this.joint;
+    if (old && reason === 'content') this.rescaleDrift(old.linePitch / layout.linePitch);
     this.layout = layout;
     this.states = readableStates(layout);
     this.column = textColumn(layout, this.states);
@@ -1234,6 +1244,25 @@ export class LineTracker {
     const out = new Float64Array(D);
     for (let b = 0; b < D; b++) out[b] = (RESET_KEEP_DRIFT * row(b)) / z + (1 - RESET_KEEP_DRIFT) * prior[b]!;
     return out;
+  }
+
+  /** The line pitch changed by 1 / `ratio`: keep the drift belief in place on the screen (RESIZE_PRIOR). */
+  private rescaleDrift(ratio: number): void {
+    const D = this.grid.length;
+    // An unusable pitch, before or after, gives 0, NaN or ±Infinity: nothing to scale by.
+    if (D < 2 || !(ratio > 0) || !Number.isFinite(ratio) || Math.abs(ratio - 1) <= RESIZE_MIN_CHANGE) return;
+    const step = this.grid[1]! - this.grid[0]!;
+    const out = this.driftPrior();
+    for (let b = 0; b < D; b++) out[b] = RESIZE_PRIOR * out[b]!;
+    for (let b = 0; b < D; b++) {
+      // Split between the two nearest bins; drifts past the end of the grid collect in the last one.
+      const at = clamp((this.grid[b]! * ratio - this.grid[0]!) / step, 0, D - 1);
+      const lo = Math.min(Math.floor(at), D - 2);
+      const mass = (1 - RESIZE_PRIOR) * this.driftBelief[b]!;
+      out[lo] = out[lo]! + mass * (lo + 1 - at);
+      out[lo + 1] = out[lo + 1]! + mass * (at - lo);
+    }
+    this.driftBelief = out;
   }
 
   private isExcursion(f: Fixation, lines: readonly TextLine[], pitch: number): boolean {
