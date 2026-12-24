@@ -502,7 +502,8 @@ export class ReaderView {
       const ratio = Math.min(this.scroller.ownerDocument.defaultView?.devicePixelRatio || 1, 3);
       try {
         const index = state.pages.indexOf(page);
-        if (await state.source.render(index, page.canvas, width, ratio)) {
+        const drawn = await state.source.render(index, page.canvas, width, ratio);
+        if (drawn && this.pages === state && page.near) {
           page.drawnWidth = width;
           page.stamp = ++state.stamp;
           this.trimPages(state);
@@ -513,6 +514,7 @@ export class ReaderView {
           this.bus.emit('error', { code: 'reader-render', message: `A page of this PDF couldn’t be drawn: ${err instanceof Error ? err.message : String(err)}` });
         }
       }
+      if (this.pages !== state || !page.near) this.clearPicture(page); // it left while it was being drawn
     });
   }
 
@@ -522,7 +524,11 @@ export class ReaderView {
     } catch {
       /* nothing was running */
     }
-    if (page.drawnWidth === 0) return;
+    this.clearPicture(page);
+  }
+
+  /** Gives a picture's memory back. A canvas has its full size from the start of a drawing, not only once it is drawn. */
+  private clearPicture(page: PageState): void {
     page.drawnWidth = 0;
     page.canvas.width = 0;
     page.canvas.height = 0;

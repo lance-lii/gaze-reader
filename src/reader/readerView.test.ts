@@ -551,6 +551,105 @@ describe('ReaderView pages view (a PDF’s own pages)', () => {
     vi.useRealTimers();
   });
 
+  /** A source whose drawings run until the test finishes them, or until they are cancelled (as pdf.ts's do). */
+  function slowSource(pages: PdfPageLayout[]): PagesSource & { running: Map<HTMLCanvasElement, (drawn: boolean) => void> } {
+    const running = new Map<HTMLCanvasElement, (drawn: boolean) => void>();
+    return {
+      pages,
+      running,
+      render: (_index, canvas, cssWidth) => {
+        canvas.width = cssWidth;
+        canvas.height = cssWidth;
+        return new Promise((resolve) => {
+          running.set(canvas, (drawn) => {
+            running.delete(canvas);
+            resolve(drawn);
+          });
+        });
+      },
+      cancel: (canvas) => running.get(canvas)?.(false),
+    };
+  }
+
+  function openSlow(count: number): { view: ReaderView; source: ReturnType<typeof slowSource>; io: FakeIntersectionObserver; pages: HTMLElement[]; canvases: HTMLCanvasElement[] } {
+    vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver);
+    const view = newView();
+    const source = slowSource(Array.from({ length: count }, () => PAGES[2]!));
+    view.openPages(pdfBook(), source);
+    const pages = [...view.content.querySelectorAll<HTMLElement>('.gr-pdf-page')];
+    for (const p of pages) Object.defineProperty(p, 'clientWidth', { configurable: true, value: 800 });
+    return { view, source, io: FakeIntersectionObserver.instances[0]!, pages, canvases: pages.map((p) => p.querySelector('canvas')!) };
+  }
+  const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('gives back the picture of a page that leaves while it is being drawn (regression: one full-size canvas per page passed)', async () => {
+    const { source, io, pages, canvases } = openSlow(60);
+    for (const [i, page] of pages.entries()) {
+      io.show(page, true);
+      await settle();
+      expect(source.running.has(canvases[i]!)).toBe(true);
+      io.show(page, false);
+      await settle();
+    }
+    expect(canvases.filter((c) => c.width > 0 || c.height > 0)).toHaveLength(0);
+  });
+
+  it('draws a page that leaves and comes back while it is being drawn', async () => {
+    const { source, io, pages, canvases } = openSlow(3);
+    io.show(pages[0]!, true);
+    await settle();
+    io.show(pages[0]!, false);
+    io.show(pages[0]!, true);
+    await settle();
+    expect(source.running.size).toBe(1);
+    source.running.get(canvases[0]!)!(true);
+    await settle();
+    expect(canvases[0]!.width).toBe(800);
+    io.show(pages[0]!, true); // drawn: nothing to do
+    await settle();
+    expect(source.running.size).toBe(0);
+  });
+
+  it('keeps no picture of a page that was gone, or a view that was closed, by the time it was drawn', async () => {
+    const { view, source, io, pages, canvases } = openSlow(3);
+    source.cancel = () => undefined; // too late to stop it
+    io.show(pages[0]!, true);
+    await settle();
+    io.show(pages[0]!, false);
+    canvases[0]!.width = 800; // what was still being drawn
+    source.running.get(canvases[0]!)!(true);
+    await settle();
+    expect(canvases[0]!.width).toBe(0);
+    io.show(pages[0]!, true); // not taken for drawn
+    await settle();
+    expect(source.running.size).toBe(1);
+    view.close();
+    source.running.get(canvases[0]!)!(true);
+    await settle();
+    expect(canvases[0]!.width).toBe(0);
+  });
+
+  it('keeps the picture of a page in view when a redraw at a new width is under way', async () => {
+    vi.useFakeTimers();
+    const { view, source, io, pages, canvases } = openSlow(3);
+    Object.defineProperty(view.scroller, 'clientWidth', { configurable: true, get: () => pages[0]!.clientWidth });
+    io.show(pages[0]!, true);
+    await vi.advanceTimersByTimeAsync(0);
+    source.running.get(canvases[0]!)!(true);
+    await vi.advanceTimersByTimeAsync(0);
+    Object.defineProperty(pages[0]!, 'clientWidth', { configurable: true, value: 500 });
+    FakeResizeObserver.instances[0]!.fire(); // first size
+    FakeResizeObserver.instances[0]!.fire();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(source.running.size).toBe(1);
+    source.running.get(canvases[0]!)!(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(canvases[0]!.width).toBe(500);
+    io.show(pages[0]!, false); // leaves in the middle of nothing: let go of as before
+    expect(canvases[0]!.width).toBe(0);
+    vi.useRealTimers();
+  });
+
   it('a picture that can’t be drawn is reported once and never stops the others', async () => {
     vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver);
     const bus = createEventBus();

@@ -1481,11 +1481,15 @@ function decodeCp1252(bytes: Uint8Array): string {
 /**
  * Decodes text bytes: BOM first, then strict UTF-8, then the declared charset,
  * then windows-1252 (what old Project Gutenberg files and Word exports use).
+ * Declared ISO-2022-JP comes before UTF-8: its bytes are all ASCII, so they always pass for UTF-8.
  */
 export function decodeText(bytes: Uint8Array, charsetHint?: string | null): string {
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return new TextDecoder('utf-8').decode(bytes.subarray(3));
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes.subarray(2));
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes.subarray(2));
+  const hint = charsetHint?.trim().toLowerCase();
+  // It switches character sets with escape codes; without one it is plain ASCII, or not ISO-2022-JP at all.
+  if (hint && /^(?:cs)?iso-?2022-?jp$/.test(hint) && bytes.includes(0x1b)) return new TextDecoder('iso-2022-jp').decode(bytes);
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
@@ -1502,7 +1506,6 @@ export function decodeText(bytes: Uint8Array, charsetHint?: string | null): stri
     for (let i = lenient.indexOf('\ufffd'); i >= 0; i = lenient.indexOf('\ufffd', i + 1)) replaced++;
     if (replaced * 10 < high) return lenient;
   }
-  const hint = charsetHint?.trim().toLowerCase();
   if (hint && !/^utf-?8$/.test(hint)) {
     if (/^(?:windows-1252|cp1252|iso-8859-1|latin-?1|us-ascii|ascii)$/.test(hint)) return decodeCp1252(bytes);
     try {
@@ -1602,7 +1605,8 @@ function sniffKind(bytes: Uint8Array, name: string, mime: string): SourceKind {
 /** Best guess at what a blob of text is. */
 export function detectTextFormat(text: string): 'txt' | 'md' | 'html' {
   const head = text.slice(0, 4000).replace(/^\ufeff/, '').trimStart();
-  if (/^(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<(?:!doctype\s+html|html[\s>])/i.test(head)) return 'html';
+  // One comment group is enough, as it can run on to a later "-->". Repeating it took twice as long per comment.
+  if (/^(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)?<(?:!doctype\s+html|html[\s>])/i.test(head)) return 'html';
   if (/^<(?:p|div|article|section|main|body|h[1-6])[\s>]/i.test(head) && /<\/(?:p|div|h[1-6]|article|section)>/i.test(head)) {
     return 'html';
   }
