@@ -20,9 +20,9 @@ import { GuidanceGate, SustainedFlags } from './logic';
 import { FEATURE_NAMES } from '../gaze/features';
 import { MouseGazeSource } from '../gaze/mouseGazeSource';
 import { loadBookFromText } from '../reader/bookLoader';
-import { getBook, listBooks, saveBook, saveProgress } from '../reader/library';
+import { deleteBook, getBook, listBooks, saveBook, saveProgress } from '../reader/library';
 import type { PdfSource } from '../reader/pdf';
-import { deletePdfSource, savePdfSource } from '../reader/pdfStore';
+import { deletePdfSource, hasPdfSource, savePdfSource } from '../reader/pdfStore';
 import { ReaderView } from '../reader/readerView';
 import { ScrollController } from '../reader/scrollController';
 import { Toaster } from '../ui/toast';
@@ -112,8 +112,8 @@ vi.mock('../reader/pdf', async (importOriginal) => ({
   },
 }));
 // jsdom has no IndexedDB, so an original is kept for the session only (as when the browser's storage
-// is full), unless a test says it was stored on the device.
-const pdfStorage = vi.hoisted(() => ({ onDevice: false, ready: null as Promise<void> | null }));
+// is full), unless a test says it was stored on the device, or that it can't be deleted from there.
+const pdfStorage = vi.hoisted(() => ({ onDevice: false, stuck: false, ready: null as Promise<void> | null }));
 vi.mock('../reader/pdfStore', async (importOriginal) => {
   const m = await importOriginal<typeof import('../reader/pdfStore')>();
   return {
@@ -122,6 +122,7 @@ vi.mock('../reader/pdfStore', async (importOriginal) => {
       await pdfStorage.ready;
       return (await m.savePdfSource(id, source)) || pdfStorage.onDevice;
     },
+    deletePdfSource: (id: string): Promise<boolean> => (pdfStorage.stuck ? Promise.resolve(false) : m.deletePdfSource(id)),
   };
 });
 
@@ -296,6 +297,7 @@ describe('AppController', () => {
     pdfDocs.parsed = null;
     pdfDocs.taken = true;
     pdfStorage.onDevice = false;
+    pdfStorage.stuck = false;
     pdfStorage.ready = null;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -593,6 +595,97 @@ describe('AppController', () => {
       expect(opened.at(-1)?.title).toBe('A Paper');
       expect(document.documentElement.dataset.screen).toBe('reader');
       expect(pdfButton().hidden).toBe(false);
+    });
+  });
+
+  describe('removing a book from the library', () => {
+    const ID = 'paper-gone';
+    const source: PdfSource = { bytes: new Uint8Array([37, 80, 68, 70]).buffer, pages: [{ width: 600, height: 800, columns: false, lines: [] }] };
+    const book = (format: Book['format']): Book => ({ ...loadBookFromText('A paper about lamps. '.repeat(50), { source: 'paste' }), id: ID, title: 'A Paper', format, source: 'file' });
+    const toastButton = (label: string): HTMLButtonElement | undefined =>
+      [...document.querySelectorAll<HTMLButtonElement>('.gr-toast:not([data-leaving]) .gr-toast__actions button')].find((b) => b.textContent === label);
+
+    async function remove(format: Book['format']): Promise<void> {
+      await saveBook(book(format));
+      if (format === 'pdf') await savePdfSource(ID, source);
+      await (app as unknown as { removeBook(id: string, title: string): Promise<void> }).removeBook(ID, 'A Paper');
+      expect(await getBook(ID)).toBeNull();
+    }
+
+    async function openFileAgain(): Promise<void> {
+      pdfDocs.parsed = { book: book('pdf'), source };
+      // Bytes of its own: the library knows a file by them, and other tests leave a PDF behind.
+      dropFile(new File(['%PDF-1.7 removed'], 'paper.pdf', { type: 'application/pdf' }));
+      await until(() => document.documentElement.dataset.screen === 'reader', 'the PDF to open');
+    }
+
+    afterEach(async () => {
+      pdfStorage.stuck = false;
+      await deletePdfSource(ID);
+      await deleteBook(ID);
+    });
+
+    it('says it is gone from this device when it is, and Undo brings a PDF back with its original', async () => {
+      await remove('pdf');
+      expect(toastText()).toContain('Removed “A Paper” from this device.');
+      expect(toastButton('Delete the PDF')).toBeUndefined();
+      expect(await hasPdfSource(ID)).toBe(false);
+      toastButton('Undo')!.click();
+      await sleep(20);
+      expect(await getBook(ID)).not.toBeNull();
+      expect(await hasPdfSource(ID)).toBe(true);
+    });
+
+    it('a PDF whose original can’t be deleted: says so and offers to try again, until it works (regression: "removed from this device")', async () => {
+      pdfStorage.stuck = true;
+      await remove('pdf');
+      expect(toastText()).toContain('its PDF file couldn’t be deleted');
+      expect(toastText()).not.toContain('Removed “A Paper” from this device');
+      expect(toastButton('Undo')).toBeDefined();
+      toastButton('Delete the PDF')!.click();
+      await until(() => toastButton('Delete the PDF') !== undefined, 'the second failure to be reported');
+      expect(await hasPdfSource(ID)).toBe(true);
+      pdfStorage.stuck = false;
+      toastButton('Delete the PDF')!.click();
+      await until(() => toastText().includes('Removed “A Paper” from this device.'), 'the removal to be confirmed');
+      expect(await hasPdfSource(ID)).toBe(false);
+      expect(toastButton('Undo')).toBeDefined();
+    });
+
+    it.each(['Undo', 'the file opened again'])('trying again leaves the original alone once the book is back (%s)', async (how) => {
+      pdfStorage.stuck = true;
+      await remove('pdf');
+      pdfStorage.stuck = false;
+      const again = toastButton('Delete the PDF')!;
+      if (how === 'Undo') {
+        toastButton('Undo')!.click();
+      } else {
+        await openFileAgain();
+      }
+      again.click();
+      await sleep(30);
+      expect(await getBook(ID)).not.toBeNull();
+      expect(await hasPdfSource(ID)).toBe(true);
+      expect(toastText()).not.toContain('Removed “A Paper”');
+    });
+
+    it('trying again leaves the original of an open PDF alone when the library couldn’t save the book', async () => {
+      pdfStorage.stuck = true;
+      await remove('pdf');
+      pdfStorage.stuck = false;
+      const again = toastButton('Delete the PDF')!;
+      await openFileAgain();
+      await deleteBook(ID);
+      again.click();
+      await sleep(30);
+      expect(await hasPdfSource(ID)).toBe(true);
+    });
+
+    it('never mentions a PDF for a book that isn’t one', async () => {
+      pdfStorage.stuck = true;
+      await remove('txt');
+      expect(toastText()).toContain('Removed “A Paper” from this device.');
+      expect(toastButton('Delete the PDF')).toBeUndefined();
     });
   });
 

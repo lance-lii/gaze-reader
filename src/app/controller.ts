@@ -1067,12 +1067,13 @@ export class AppController {
     let book: Book | null = null;
     let progress: ReadingPosition | null = null;
     let pdf: PdfSource | null = null;
+    let pdfLeft = false;
     try {
       [book, progress] = await Promise.all([getBook(id), getProgress(id)]);
       // A PDF's original goes with the book, and comes back with Undo.
       if (book?.format === 'pdf') pdf = await getPdfSource(id).catch(() => null);
       await deleteBook(id);
-      await deletePdfSource(id);
+      pdfLeft = !(await deletePdfSource(id)) && book?.format === 'pdf';
       removeKey(`${PDF_VIEW_PREFIX}${id}`);
       removeKey(`${PDF_VIEW_OFFERED_PREFIX}${id}`);
     } catch (err) {
@@ -1083,13 +1084,36 @@ export class AppController {
     await this.refreshRecent();
     if (!(document.activeElement instanceof HTMLElement) || document.activeElement === document.body) this.library.focusRecent(index);
     const saved = book;
+    this.announceRemoval(id, title, pdfLeft, saved ? () => void this.restoreBook(saved, progress, pdf) : null);
+  }
+
+  /** Says that a book was removed; `pdfLeft`: its PDF is still on the device, and can be deleted from here. */
+  private announceRemoval(id: string, title: string, pdfLeft: boolean, undo: (() => void) | null): void {
     this.toasts.show({
       id: `removed:${id}`,
-      message: `Removed “${title}” from this device.`,
-      actions: saved ? [{ label: 'Undo', primary: true, run: () => void this.restoreBook(saved, progress, pdf) }] : [],
+      ...(pdfLeft
+        ? { tone: 'warn', message: `Removed “${title}” from your library, but its PDF file couldn’t be deleted from this device.` }
+        : { message: `Removed “${title}” from this device.` }),
+      actions: [
+        ...(undo ? [{ label: 'Undo', primary: true, run: undo }] : []),
+        ...(pdfLeft ? [{ label: 'Delete the PDF', run: () => void this.retryPdfRemoval(id, title, undo) }] : []),
+      ],
       // Long enough for a keyboard or screen-reader user to reach Undo (WCAG 2.2.1).
       durationMs: 20_000,
     });
+  }
+
+  /** Tries again to delete the original of a removed PDF, unless the book is back (Undo, or its file opened again). */
+  private async retryPdfRemoval(id: string, title: string, undo: (() => void) | null): Promise<void> {
+    let pdfLeft = true;
+    try {
+      // An open book counts too: the library may not have been able to save it.
+      if (this.session?.book.id === id || (await getBook(id))) return;
+      pdfLeft = !(await deletePdfSource(id));
+    } catch (err) {
+      console.warn('[app] could not tell whether the book is back; keeping its PDF', err);
+    }
+    if (!this.destroyed) this.announceRemoval(id, title, pdfLeft, undo);
   }
 
   private async restoreBook(book: Book, progress: ReadingPosition | null, pdf: PdfSource | null = null): Promise<void> {

@@ -694,6 +694,8 @@ lines: PdfLineBox[] }` from the same row and column grouping the text reconstruc
 the controller stores it under the library's id in a database of its own (`pdfStore.ts`,
 `gazeReaderPdf`: megabytes per book, and no schema upgrade of the library's data; validated on
 read; kept in memory for the session when IndexedDB is missing or full; at most 64 MB per file).
+Removing the book deletes it; when that fails (`deletePdfSource` resolves false), the "Removed"
+message says that the PDF is still there and offers to try again.
 
 `ReaderView.openPages(book, source, position)` renders one `section.gr-pdf-page` per page (its
 aspect ratio from the page size): a `<canvas>` that `PdfDocumentHandle.render` draws when an
