@@ -875,3 +875,48 @@ describe('LineTracker resets', () => {
     expect(light.estimate!.driftY / pitch).toBeCloseTo(3, 0);
   });
 });
+
+describe('LineTracker when the text size changes', () => {
+  const viewport = { left: 0, top: 0, right: 1024, bottom: 850 };
+  const docAt = (pitch: number) => makeDocument({ lines: 90, pitch, seed: 4 });
+  const believed = (tracker: LineTracker): Float64Array => (tracker as unknown as { driftBelief: Float64Array }).driftBelief;
+
+  /** Reads a page at pitch `from` under a constant offset, then 20 fixations at pitch `to`, resuming at line `resume`. */
+  function accuracyAfterResize(from: number, to: number, offsetPx: number, resume: number, seed: number): number {
+    const tracker = new LineTracker();
+    const before = docAt(from).layoutAt(0, { viewport });
+    tracker.setLayout(before, 'initial');
+    const first = readLines(before, 0, lastFullyVisibleIndex(before), { offsetPx, jitterPx: 14, seed });
+    first.fixations.forEach((f) => tracker.onFixation(f));
+    const after = docAt(to).layoutAt(0, { viewport });
+    tracker.setLayout(after, 'content');
+    const { fixations, truth } = readLines(after, resume, resume + 4, { offsetPx, jitterPx: 14, seed: seed + 100, t0: first.t + 3000 });
+    return accuracy(tracker, fixations.slice(0, 20), truth);
+  }
+
+  it('keeps the learned gaze offset in pixels, not in lines', () => {
+    for (const [from, to, offsetPx] of [
+      [34, 51, -68],
+      [51, 34, -68],
+      [51, 34, 68],
+    ] as const) {
+      const accs = Array.from({ length: 10 }, (_, i) => accuracyAfterResize(from, to, offsetPx, 5, i + 1));
+      expect(accs.reduce((a, b) => a + b, 0) / accs.length, `${from} → ${to} px, ${offsetPx} px`).toBeGreaterThan(0.9);
+    }
+  });
+
+  it('leaves the drift belief alone when the line pitch stays the same or is unusable', () => {
+    const tracker = new LineTracker();
+    const layout = docAt(34).layoutAt(0, { viewport });
+    tracker.setLayout(layout, 'initial');
+    readLines(layout, 0, 12, { offsetPx: 40, jitterPx: 8 }).fixations.forEach((f) => tracker.onFixation(f));
+    const belief = [...believed(tracker)];
+    const same = (): void => [...believed(tracker)].forEach((p, b) => expect(p).toBeCloseTo(belief[b]!, 10));
+    tracker.setLayout({ ...layout }, 'content');
+    same();
+    for (const linePitch of [0, NaN, 51]) {
+      tracker.setLayout({ ...layout, linePitch }, 'content'); // 51 follows an unusable pitch: nothing to scale from
+      same();
+    }
+  });
+});

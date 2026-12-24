@@ -478,7 +478,10 @@ visible line is being read":
 * *Layout changes*: on scroll/resize, carry the posterior across by matching `docTop`; on
   `page-turn`, `afterPageTurn(resume)` puts the prior on the resume line and **re-anchors the drift**
   (80 % of the belief reset to uniform), so a drift learned on a wrong line, or one a stretch not
-  yet learned carries wrongly from the bottom of the page to the top, can't survive turns.
+  yet learned carries wrongly from the bottom of the page to the top, can't survive turns; on
+  `content` (another text size, new text) the line is found again from the top of the page, and the
+  drift belief is **rescaled to the new line pitch** (5 % fresh prior): the gaze offset is a distance
+  on the screen, so it is fewer lines of larger text.
 * *Appearance changes*: `appearanceChangedAt(t)` (the camera saw the light or the eyelids change):
   at the first fixation starting at or after `t` the tracker keeps the line, resets the drift to
   90 % uniform and classifies that saccade on dx only (its dy belongs to the sensor).
