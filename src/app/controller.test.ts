@@ -522,6 +522,21 @@ describe('AppController', () => {
       await until(() => view() === 'pages', 'the pages view');
     });
 
+    it('the same PDF dropped twice before its original is stored still says that V shows the pages', async () => {
+      await readPaper({ keepOriginal: false });
+      const stored = gate();
+      pdfStorage.ready = stored.wait;
+      for (let i = 0; i < 2; i++) {
+        dropPaperAgain();
+        await until(() => pdfDocs.taken, 'the original to be taken');
+        await sleep(20);
+      }
+      stored.open();
+      await until(() => toastText().includes('already open'), 'the message');
+      expect(toastText()).toContain('V now shows its original pages');
+      expect(pdfButton().hidden).toBe(false);
+    });
+
     it('opening the same PDF again promises nothing when its original can’t be kept at all', async () => {
       await readPaper({ keepOriginal: false });
       dropPaperAgain();
@@ -529,6 +544,24 @@ describe('AppController', () => {
       await until(() => toastText().includes('already open'), 'the message');
       expect(toastText()).not.toContain('original pages');
       expect(pdfButton().hidden).toBe(true);
+    });
+
+    it('opening the same PDF again brings its pages back even when a file dropped meanwhile can’t be opened', async () => {
+      await readPaper({ keepOriginal: false });
+      const stored = gate();
+      pdfStorage.ready = stored.wait;
+      pdfStorage.onDevice = true;
+      dropPaperAgain();
+      await until(() => pdfDocs.taken, 'the original to be taken');
+      await sleep(20);
+      dropFile(slowFile(Promise.resolve(), ' '));
+      await until(() => toastText().includes('Couldn’t open that book'), 'the failure');
+      expect(pdfButton().hidden).toBe(true);
+      stored.open();
+      await until(() => !pdfButton().hidden, 'the pages button');
+      expect(toastText()).not.toContain('already open'); // the newer file is what the reader asked for last
+      pressV();
+      await until(() => view() === 'pages', 'the pages view');
     });
 
     it('a book closed or replaced while the PDF’s original is being stored is left alone', async () => {

@@ -847,7 +847,7 @@ export class AppController {
       /* the library is a convenience: open the book anyway */
     }
     if (this.session?.book.id === book.id) {
-      const pagesNote = freshPdf ? await this.keepPdfOfOpenBook(book.id, freshPdf, seq) : '';
+      const pagesNote = freshPdf ? await this.keepPdfOfOpenBook(book.id, freshPdf) : '';
       if (seq !== this.openSeq || this.destroyed) return;
       // Closed to the library while its original was being stored: open it like any other file.
       if (this.session?.book.id === book.id) {
@@ -917,12 +917,14 @@ export class AppController {
 
   /**
    * The open PDF was picked again: keep its original, which may be missing (V asks for the file then),
-   * without losing the reader's place. Returns what to add to the "already open" message.
+   * without losing the reader's place. Returns what to add to the "already open" message. A newer
+   * request to open a book only makes that message unwanted: it may fail, and this PDF stays open.
    */
-  private async keepPdfOfOpenBook(bookId: string, fresh: PdfSource, seq: number): Promise<string> {
+  private async keepPdfOfOpenBook(bookId: string, fresh: PdfSource): Promise<string> {
+    const missing = !this.pdfAvailable;
     const stored = await savePdfSource(bookId, fresh).catch(() => false);
     const available = stored || (await hasPdfSource(bookId).catch(() => false));
-    if (!available || this.pdfAvailable || seq !== this.openSeq || this.destroyed || this.session?.book.id !== bookId) return '';
+    if (!available || !missing || this.destroyed || this.session?.book.id !== bookId) return '';
     this.pdfAvailable = true;
     this.topbar.setPdfView(this.reader.view);
     this.toasts.dismiss('pdf-pages'); // it may still say to open the file again
