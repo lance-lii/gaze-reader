@@ -56,7 +56,8 @@ requests they make.
   pages nor the text are sent anywhere;
 - for PDFs you open from a file, the file itself and where the lines are on its pages (IndexedDB,
   a database named `gazeReaderPdf`), so the app can show the PDF's own pages. It is removed when
-  you remove the book. Which view you last chose for a PDF is kept with your settings;
+  you remove the book (if your browser fails to delete it, the app says so and offers to try
+  again). Which view you last chose for a PDF is kept with your settings;
 - an eye-picture network, if you loaded one: the file you chose, as it was (`localStorage`), until
   you press **Remove the network**. It holds the network's weights and nothing about you;
 - your settings and your calibration (`localStorage`), together with a few small markers: that

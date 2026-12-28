@@ -204,19 +204,29 @@ export async function hasPdfSource(bookId: string): Promise<boolean> {
   }
 }
 
-/** Forgets the source kept for the book (when the book is removed). Never rejects. */
-export async function deletePdfSource(bookId: string): Promise<void> {
-  if (typeof bookId !== 'string' || !bookId) return;
+/**
+ * Forgets the source kept for the book (when the book is removed). Resolves true when nothing is
+ * left of it on the device, false when it could not be deleted, or when the database could not be
+ * opened (an original from an earlier visit may be in there). Never rejects; can be tried again.
+ */
+export async function deletePdfSource(bookId: string): Promise<boolean> {
+  if (typeof bookId !== 'string' || !bookId) return true;
   memory.delete(bookId);
   const db = await database();
-  if (!db) return;
+  if (!db) {
+    if (!idbFactory()) return true; // no IndexedDB: nothing was ever stored
+    dbPromise = null; // a failed open is remembered: forget it, or trying again could never work
+    return false;
+  }
   try {
     await run(db, 'readwrite', (store) => {
       store.delete(bookId);
       return null;
     });
+    return true;
   } catch (err) {
     console.warn('[pdf] could not remove the stored PDF.', err);
+    return false;
   }
 }
 

@@ -226,17 +226,39 @@ describe('createLandmarkerLoader', () => {
     expect(there.path).toBe(own);
     expect(there.asked).toEqual([[own, { method: 'HEAD' }]]);
     expect(warn).not.toHaveBeenCalled();
-    // Missing, unreachable, or a dev server's HTML page in its place: the fallback.
+    // Missing, or a dev server's HTML page in its place: the fallback.
     expect((await modelUsed(() => Promise.resolve(new Response(null, { status: 404 })))).path).toBe(cfg.fallbackModelAssetPath);
-    expect((await modelUsed(() => Promise.reject(new TypeError('Failed to fetch')))).path).toBe(cfg.fallbackModelAssetPath);
+    expect((await modelUsed(() => Promise.resolve(new Response(null, { status: 410 })))).path).toBe(cfg.fallbackModelAssetPath);
     expect((await modelUsed(() => Promise.resolve(new Response('<!doctype html>', { status: 200, headers: { 'content-type': 'text/html' } })))).path).toBe(cfg.fallbackModelAssetPath);
     expect(warn).toHaveBeenCalledTimes(3);
+    // Not checkable is not missing: the own copy, never Google's (regression: any failed check went there).
+    warn.mockClear();
+    expect((await modelUsed(() => Promise.reject(new TypeError('Failed to fetch')))).path).toBe(own);
+    expect((await modelUsed(() => Promise.resolve(new Response(null, { status: 405 })))).path).toBe(own);
+    // (A server's error page is HTML too.)
+    expect((await modelUsed(() => Promise.resolve(new Response('<!doctype html>', { status: 503, headers: { 'content-type': 'text/html' } })))).path).toBe(own);
+    expect(warn).not.toHaveBeenCalled();
     // A caller that names a model outright gets exactly that, unasked.
     const fetchSpy = vi.fn();
     vi.stubGlobal('fetch', fetchSpy);
     const v = fakeVision();
     await createLandmarkerLoader(v.importVision).load(CFG);
     expect(fetchSpy).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it('an own copy that can’t be loaded is a model-load-failed, not a request to Google, and the next load tries it again', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.stubGlobal('fetch', () => Promise.reject(new TypeError('Failed to fetch')));
+    const own = 'https://app.test/mediapipe/models/face_landmarker.task';
+    const cfg = { ...CFG, modelAssetPath: own, fallbackModelAssetPath: 'https://models.test/face.task' };
+    const v = fakeVision();
+    v.createFromOptions.mockRejectedValueOnce(new Error('Failed to fetch model')).mockRejectedValueOnce(new Error('Failed to fetch model'));
+    const loader = createLandmarkerLoader(v.importVision);
+    await expect(loader.load(cfg)).rejects.toMatchObject({ code: 'model-load-failed' });
+    await flush();
+    await expect(loader.load(cfg)).resolves.toMatchObject({ delegate: 'GPU' });
+    expect(v.createFromOptions.mock.calls.map(([, options]) => options.baseOptions?.modelAssetPath)).toEqual([own, own, own]);
     vi.unstubAllGlobals();
   });
 
