@@ -1,4 +1,5 @@
 import { OneEuroFilter2D, type OneEuroParams } from '../signal/oneEuro';
+import { DEFAULT_FIXATION_OPTIONS } from '../signal/fixations';
 import type { FeatureFrame, FeatureSource, GazeModel, GazeSample, GazeSource, Point, Unsubscribe } from '../types';
 
 export interface BlinkGateOptions {
@@ -128,7 +129,14 @@ interface LastPoint {
 const MAX_CLOCK_SKEW_MS = 1000;
 
 /**
- * FeatureSource + calibrated GazeModel → smoothed GazeSamples, one per frame.
+ * Frames the eye-picture network had no time for are passed over in silence for this long, ms:
+ * an invalid sample would call it lost tracking. After a gap no fixation bridges, it is.
+ */
+const MAX_BUSY_MS = DEFAULT_FIXATION_OPTIONS.maxGapMs;
+
+/**
+ * FeatureSource + calibrated GazeModel → smoothed GazeSamples, one per frame, except for frames
+ * that say nothing about the reader because the eye-picture network was busy (see MAX_BUSY_MS).
  * Does not own the FeatureSource: start() only subscribes.
  */
 export class WebcamGazeSource implements GazeSource {
@@ -147,6 +155,8 @@ export class WebcamGazeSource implements GazeSource {
   private lastModel: GazeModel | null = null;
   private lastValidT: number | null = null;
   private lastT = -Infinity;
+  /** The last frame that said something about the reader: gaze, a blink, no face. */
+  private lastTellingT = -Infinity;
   private last: LastPoint | null = null;
 
   constructor(opts: WebcamGazeSourceOptions) {
@@ -177,6 +187,7 @@ export class WebcamGazeSource implements GazeSource {
     this.lastModel = null;
     this.lastValidT = null;
     this.lastT = -Infinity;
+    this.lastTellingT = -Infinity;
     this.last = null;
   }
 
@@ -190,6 +201,11 @@ export class WebcamGazeSource implements GazeSource {
   private readonly handleFrame = (frame: FeatureFrame): void => {
     const t = this.stampOf(frame);
     const point = this.predict(frame, t);
+    if (point === 'unknown') {
+      if (t - this.lastTellingT > MAX_BUSY_MS) this.emitInvalid(t);
+      return;
+    }
+    this.lastTellingT = t;
     if (point) this.emitValid(t, point, frame.quality);
     else this.emitInvalid(t);
   };
@@ -208,7 +224,8 @@ export class WebcamGazeSource implements GazeSource {
     return t;
   }
 
-  private predict(frame: FeatureFrame, t: number): Point | null {
+  /** The gaze point, null when the frame shows there is none, or 'unknown' when only the network could tell. */
+  private predict(frame: FeatureFrame, t: number): Point | null | 'unknown' {
     const f = frame.faceFound ? frame.features : null;
     if (!f) {
       this.blinkGate.reset();
@@ -235,6 +252,7 @@ export class WebcamGazeSource implements GazeSource {
     } catch {
       return null;
     }
+    if (!p && frame.eyeNetBusy) return 'unknown';
     if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
     return this.plausible(p, model) ? p : null;
   }

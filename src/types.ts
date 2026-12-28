@@ -81,6 +81,11 @@ export interface FeatureFrame {
   quality: number;
   /** Aggregate lighting measurements (never pixels), attached to roughly 5–7 frames per second. */
   lighting?: LightingStats;
+  /**
+   * An eye-picture network is running and had no time for this frame, so `features.eyeNet` is
+   * missing for a reason that says nothing about the reader (src/gaze/eyeNetRunner.ts).
+   */
+  eyeNetBusy?: true;
 }
 
 // ───────────────────────────────── Lighting ──────────────────────────────────

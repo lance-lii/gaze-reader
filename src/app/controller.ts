@@ -50,7 +50,7 @@ import {
   savedCalibrationNeedsUpgrade,
 } from '../gaze/calibrationModel';
 import { EyeNetRunner } from '../gaze/eyeNetRunner';
-import { forgetStoredEyeNet, loadStoredEyeNet, storeEyeNet, type StoredEyeNet } from '../gaze/eyeNetStore';
+import { forgetStoredEyeNet, loadStoredEyeNet, sameEyeNet, storeEyeNet, type StoredEyeNet } from '../gaze/eyeNetStore';
 import { CameraFeatureSource, preloadFaceLandmarker } from '../gaze/faceTracker';
 import { FEATURE_NAMES } from '../gaze/features';
 import { REAL_FACE_PRIOR } from '../gaze/gazePrior';
@@ -3161,13 +3161,15 @@ export class AppController {
 
   /** Settings → Advanced: a network file was chosen. It is checked, kept, and started if the camera is on. */
   private loadEyeNetFile(text: string): { ok: boolean; message: string } {
+    // Both before the new file takes the old one's place.
+    const before = this.storedEyeNet();
+    const calibratedOnIt = this.calibrationEyeNet() !== null;
     const result = storeEyeNet(text);
     if (!result.ok) return { ok: false, message: result.problem };
-    const before = this.calibrationEyeNet();
     this.eyeNetFile = result.net;
     this.toasts.dismiss('eye-net');
     if (this.camera?.running) this.startEyeNet(this.camera);
-    if (before !== null && before !== result.net.shape.id) {
+    if (calibratedOnIt && !(before && sameEyeNet(before, result.net))) {
       // The calibration in use reads another network's answers, and that one is gone now.
       this.forgetCalibration();
       return { ok: true, message: 'Loaded in place of the one your calibration was made with. Calibrate again to use it.' };

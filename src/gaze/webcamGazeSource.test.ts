@@ -123,6 +123,38 @@ describe('WebcamGazeSource lifecycle', () => {
     expect(h.samples.map((s) => s.valid)).toEqual([true, false, false, true, false]);
   });
 
+  it('gives no sample for a frame the eye-picture network had no time for, unless that goes on', () => {
+    // A calibration on the network: no answer, no gaze.
+    const model = new FakeModel();
+    model.predict = (f) => (f.eyeNet ? { x: f.eyeNet.x, y: f.eyeNet.y } : null);
+    const h = setup({ model });
+    const answered = (): GazeSample => h.frame({ features: { ...features(0, 0), eyeNet: { id: 'net', x: 500, y: 400 } } });
+    const busy = (extra: Partial<FeatureFrame> = {}): GazeSample => h.frame({ eyeNetBusy: true, ...extra });
+    const valid = (): boolean[] => h.samples.map((s) => s.valid);
+    for (let i = 0; i < 3; i++) {
+      answered();
+      busy();
+    }
+    expect(valid()).toEqual([true, true, true]);
+    // Closed eyes and a missing face are seen without the network.
+    busy({ features: features(0, 0, 0.95) });
+    busy({ faceFound: false, features: null });
+    expect(valid()).toEqual([true, true, true, false, false]);
+    // So is a frame it looked at and could say nothing about.
+    answered();
+    h.frame();
+    expect(valid().slice(5)).toEqual([true, false]);
+    // No answer for longer than a fixation can bridge (150 ms) is lost tracking.
+    answered();
+    for (let i = 0; i < 6; i++) busy();
+    expect(valid().slice(7)).toEqual([true, false, false]);
+  });
+
+  it('keeps the gaze of a calibration that does not need the network on frames it had no time for', () => {
+    const h = setup();
+    expect(h.look(300, 200, { eyeNetBusy: true })).toMatchObject({ valid: true, rawX: 300, rawY: 200 });
+  });
+
   it('isolates a throwing listener', () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const h = setup();
