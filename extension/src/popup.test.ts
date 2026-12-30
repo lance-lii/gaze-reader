@@ -178,6 +178,49 @@ describe('popup', () => {
     expect($<HTMLButtonElement>('#calibration button').textContent).toBe('Forget calibration');
   });
 
+  describe('Recalibrate without a stored calibration', () => {
+    const recalibrations = (c: ReturnType<typeof installChrome>) =>
+      c.fake.tabs.sendMessage.mock.calls.filter(([, req]) => req.type === 'page-command' && req.command === 'recalibrate');
+    const notCalibrated: PageState = { ...ON, tracking: 'paused', calibrated: false, detail: 'Not calibrated yet' };
+
+    it('asks the page for it when the first calibration was cancelled (Esc)', async () => {
+      const c = installChrome();
+      c.pageAnswers.push(notCalibrated);
+      await openPopup();
+      $<HTMLButtonElement>('#recalibrate').click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(recalibrations(c)).toEqual([[5, { type: 'page-command', command: 'recalibrate' }, { frameId: 0 }]]);
+      expect(window.close).toHaveBeenCalled();
+    });
+
+    it('asks the page for it right after "Forget calibration"', async () => {
+      const c = installChrome();
+      c.storage.data.set(KEYS.calibration, { version: 1 });
+      c.pageAnswers.push(ON, notCalibrated);
+      await openPopup();
+      const forget = $<HTMLButtonElement>('#calibration button');
+      forget.focus();
+      forget.click();
+      forget.click();
+      await vi.advanceTimersByTimeAsync(1_000); // the next poll: the page let go of its calibration too
+      expect(document.activeElement).toBe($('#recalibrate'));
+      $<HTMLButtonElement>('#recalibrate').click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(recalibrations(c)).toHaveLength(1);
+    });
+
+    it('leaves it to a page the click just turned on, which calibrates on its own', async () => {
+      const c = installChrome();
+      c.fake.runtime.sendMessage.mockResolvedValue({ ok: true, state: { ...ON, tracking: 'starting', calibrated: false } });
+      await openPopup();
+      $<HTMLButtonElement>('#recalibrate').click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(c.fake.runtime.sendMessage).toHaveBeenCalledWith({ type: 'set-tab-enabled', tabId: 5, enabled: true });
+      expect(recalibrations(c)).toHaveLength(0);
+      expect(window.close).toHaveBeenCalled();
+    });
+  });
+
   it('stores how pages turn with the extension settings, and says when a page is in page mode', async () => {
     const c = installChrome();
     c.pageAnswers.push({ ...ON, pageMode: true });

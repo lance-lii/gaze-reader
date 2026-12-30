@@ -756,12 +756,17 @@ export class PageSession {
 
   // ─────────────────────────────── gaze source ──────────────────────────────
 
+  /** The source the settings ask for; `sourceKind` is the one last started. */
+  private pickedSource(): SourceKind {
+    return this.getSettings().gazeSource === 'webcam' ? 'webcam' : 'mouse';
+  }
+
   private async startSource(): Promise<void> {
     const gen = ++this.sourceGen;
     this.interruptCalibration();
     this.stopGaze();
     if (this.disposed || this.hidden) return;
-    const kind: SourceKind = this.getSettings().gazeSource === 'webcam' ? 'webcam' : 'mouse';
+    const kind = this.pickedSource();
     this.sourceKind = kind;
     this.refreshState();
     this.resetPipeline();
@@ -1566,7 +1571,9 @@ export class PageSession {
   // ─────────────────────────────── events ───────────────────────────────────
 
   private onSettingsChanged(s: AppSettings, changed: (keyof AppSettings)[]): void {
-    if (changed.includes('gazeSource')) {
+    // Settings are shared by every tab. A hidden one takes up the new source when it is back in
+    // front (onVisibilityChange); until then a camera error keeps its notice and its buttons.
+    if (changed.includes('gazeSource') && !this.hidden) {
       this.pill.notify(null);
       void this.startSource();
     }
@@ -1588,12 +1595,14 @@ export class PageSession {
       this.interruptCalibration();
       this.stopGaze();
       if (this.sourceKind === 'webcam') this.releaseCamera(true);
-    } else if (this.base !== 'error') {
-      // Errors wait for "Try again" or the permission grant. Retrying a denied
-      // camera here would make the service worker refocus the setup tab every
-      // time the reader came back to their article.
-      void this.startSource();
+      return;
     }
+    // Errors wait for "Try again", the permission grant or another source. Retrying
+    // a denied camera here would make the service worker refocus the setup tab every
+    // time the reader came back to their article.
+    const switched = this.pickedSource() !== this.sourceKind;
+    if (switched) this.pill.notify(null); // it was about the source the reader left
+    if (switched || this.base !== 'error') void this.startSource();
   }
 
   private onKeyDown(e: KeyboardEvent): void {

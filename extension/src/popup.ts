@@ -304,9 +304,12 @@ async function main(): Promise<void> {
   ui.recalibrate.addEventListener('click', () => {
     void (async () => {
       if (tabId === undefined) return;
-      if (!page.enabled && !(await setEnabled(true))) return;
-      // A fresh session without a saved model calibrates on its own (after an upgrade it asks first).
-      if (calibration !== 'none' || page.calibrated) {
+      const wasOn = page.enabled;
+      if (!wasOn && !(await setEnabled(true))) return;
+      // A session this click just started calibrates on its own when no model is saved (after an
+      // upgrade it asks first). One that was already on doesn't: its calibration may have been
+      // cancelled or forgotten.
+      if (wasOn || calibration !== 'none' || page.calibrated) {
         const request: PageRequest = { type: 'page-command', command: 'recalibrate' };
         await chrome.tabs.sendMessage(tabId, request, { frameId: 0 }).catch(() => undefined);
       }

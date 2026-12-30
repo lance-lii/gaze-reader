@@ -95,7 +95,7 @@ each site's zoom level. It also remembers what the light and your eyes looked li
 Reader can tell when the light changes later (see
 [Pages turn early or late when the light changes](#pages-turn-early-or-late-when-the-light-changes)).
 Recalibrate (popup → **Recalibrate**, or **Alt+Shift+C**) after a big change in posture or
-seating.
+seating. The same button starts the first calibration if you cancelled it.
 
 To see how accurate the calibration still is, click **Check accuracy** in the popup or press
 **Alt+Shift+A**: five dots, about 10 seconds. The result says how far off the tracking is (for
@@ -183,6 +183,8 @@ more time.
 - "Another app is using the camera": close Teams, Zoom or any other app that has the camera open,
   then click **Try again** on the page.
 - If you revoke the permission while reading, Gaze Reader stops and offers the setup page again.
+- To read without the camera, pick **Follow my: Mouse** in the popup, in any tab. Your page follows
+  the mouse as soon as you are back on it.
 
 ### Nothing happens on a page
 

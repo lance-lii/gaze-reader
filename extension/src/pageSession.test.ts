@@ -111,6 +111,12 @@ function setVisibility(state: DocumentVisibilityState): void {
   document.dispatchEvent(new Event('visibilitychange'));
 }
 
+/** The reader picks another source in the popup (settings are shared by every tab). */
+async function setSource(t: ReturnType<typeof setup>, gazeSource: AppSettings['gazeSource'], seq: number): Promise<void> {
+  await t.storage.area.set({ [KEYS.settings]: { v: 1, settings: { ...DEFAULT_SETTINGS, gazeSource }, origin: 'popup', seq } });
+  await flush(10);
+}
+
 const altShift = (code: string, target: EventTarget = document.body) =>
   target.dispatchEvent(new KeyboardEvent('keydown', { code, altKey: true, shiftKey: true, bubbles: true, composed: true, cancelable: true }));
 
@@ -241,6 +247,46 @@ describe('PageSession', () => {
     session.destroy();
     expect(t.hubEnds[1]!.connected).toBe(false);
     expect(t.hubEnds[1]!.peer!.sent.at(-1)).toEqual({ type: 'unsubscribe', linger: false });
+  });
+
+  it('picking the mouse while the setup tab is in front ends a camera error when the reader comes back', async () => {
+    const t = setup({ gazeSource: 'webcam' });
+    const session = await PageSession.start(t.deps);
+    await flush();
+    t.hubSend({ type: 'camera-status', status: { state: 'error', code: 'camera-denied' } });
+    await flush(10);
+    const notify = vi.spyOn(PagePill.prototype, 'notify');
+    setVisibility('hidden'); // the setup tab, which says "or read with the mouse instead"
+    await setSource(t, 'mouse', 5);
+    setVisibility('visible');
+    await flush(10);
+    expect(session.state()).toMatchObject({ source: 'mouse', tracking: 'tracking', detail: null });
+    expect(notify).toHaveBeenLastCalledWith(null); // the camera notice is gone
+
+    const gaze = record('gaze');
+    window.dispatchEvent(new MouseEvent('pointermove', { clientX: 120, clientY: 100 }));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(gaze.length).toBeGreaterThan(0);
+    expect(t.hubEnds).toHaveLength(1); // and the camera wasn't asked again
+    session.destroy();
+  });
+
+  it('keeps the camera error and its notice when the reader tries the mouse in another tab and goes back to the webcam', async () => {
+    const t = setup({ gazeSource: 'webcam' });
+    const session = await PageSession.start(t.deps);
+    await flush();
+    t.hubSend({ type: 'camera-status', status: { state: 'error', code: 'camera-in-use' } });
+    await flush(10);
+    const notify = vi.spyOn(PagePill.prototype, 'notify');
+    setVisibility('hidden');
+    await setSource(t, 'mouse', 5);
+    await setSource(t, 'webcam', 6);
+    setVisibility('visible');
+    await flush(10);
+    // Nothing retries on its own here, so "Try again" and "Use the mouse" have to stay.
+    expect(session.state()).toMatchObject({ source: 'webcam', tracking: 'error', detail: 'Camera problem' });
+    expect(notify).not.toHaveBeenCalled();
+    session.destroy();
   });
 
   it('switching to the mouse releases the camera immediately', async () => {
